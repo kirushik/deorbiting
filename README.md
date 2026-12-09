@@ -31,9 +31,11 @@ cd deorbiting
 cargo run --release
 ```
 
-Requires Rust 1.85+ (2024 edition). First build compiles Bevy and dependencies, which takes a while.
+The Rust version is pinned in `rust-toolchain.toml` (rustup picks it up automatically). First build compiles Bevy and dependencies, which takes a while.
 
 **Linux**: install `lld` linker first (`apt install lld` on Debian/Ubuntu).
+
+**Nix**: `flake.nix` provides everything (toolchain, lld, system libraries). Enter the dev shell with `direnv allow` or `nix develop`, or build a self-contained release with `nix build` (output in `./result/bin/deorbiting`).
 
 ### Ephemeris Tables
 

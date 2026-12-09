@@ -1,0 +1,6 @@
+# One compiler for the dev shell, `nix build` and anyone using rustup.
+# wasm32 is for the in-progress web build (kirushik/web_build branch).
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]

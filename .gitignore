@@ -1,2 +1,4 @@
 /target
 .valknut
+/.direnv
+/result
