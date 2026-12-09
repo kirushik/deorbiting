@@ -87,7 +87,7 @@ pub fn radial_menu_system(
                 center,
                 radius + 40.0,
                 colors::MENU_BG,
-                egui::Stroke::new(2.0, egui::Color32::from_rgb(60, 60, 80)),
+                egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(60, 60, 80)),
             );
 
             // Flight time indicator at center - use primary color for mission-critical info
@@ -168,7 +168,7 @@ fn render_method_button(ui: &mut egui::Ui, pos: egui::Pos2, method: DeflectionMe
         rect,
         6.0,
         bg_color,
-        egui::Stroke::new(2.0, accent_color),
+        egui::Stroke::new(2.0_f32, accent_color),
         egui::StrokeKind::Middle,
     );
 

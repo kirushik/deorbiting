@@ -217,7 +217,7 @@ fn render_collision_notification(
             egui::Frame::NONE
                 .fill(egui::Color32::from_rgba_premultiplied(60, 20, 20, 250))
                 .inner_margin(egui::Margin::symmetric(16, 12))
-                .stroke(egui::Stroke::new(2.0, colors::COLLISION_BORDER)),
+                .stroke(egui::Stroke::new(2.0_f32, colors::COLLISION_BORDER)),
         )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
@@ -289,7 +289,7 @@ fn render_collision_prediction_banner(
             egui::Frame::NONE
                 .fill(colors::COLLISION_BG)
                 .inner_margin(egui::Margin::symmetric(16, 8))
-                .stroke(egui::Stroke::new(1.0, colors::COLLISION_BORDER)),
+                .stroke(egui::Stroke::new(1.0_f32, colors::COLLISION_BORDER)),
         )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
@@ -339,7 +339,7 @@ fn render_collision_prediction_banner(
                                     color.b() / 2,
                                     200,
                                 ))
-                                .stroke(egui::Stroke::new(1.0, color)),
+                                .stroke(egui::Stroke::new(1.0_f32, color)),
                             )
                             .on_hover_text(method.name());
 
@@ -393,7 +393,7 @@ fn render_escape_banner(ctx: &egui::Context, v_infinity: f64, _direction: bevy::
             egui::Frame::NONE
                 .fill(colors::ESCAPE_BG)
                 .inner_margin(egui::Margin::symmetric(16, 8))
-                .stroke(egui::Stroke::new(1.0, colors::ESCAPE_BORDER)),
+                .stroke(egui::Stroke::new(1.0_f32, colors::ESCAPE_BORDER)),
         )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
@@ -442,7 +442,7 @@ fn render_stable_orbit_banner(
             egui::Frame::NONE
                 .fill(colors::STABLE_BG)
                 .inner_margin(egui::Margin::symmetric(16, 8))
-                .stroke(egui::Stroke::new(1.0, colors::STABLE_BORDER)),
+                .stroke(egui::Stroke::new(1.0_f32, colors::STABLE_BORDER)),
         )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {

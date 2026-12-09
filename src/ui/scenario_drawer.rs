@@ -65,7 +65,10 @@ pub fn scenario_drawer_system(
             let frame = egui::Frame::NONE
                 .fill(colors::DRAWER_BG)
                 .inner_margin(egui::Margin::symmetric(20, 16))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 60, 80)));
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    egui::Color32::from_rgb(60, 60, 80),
+                ));
 
             frame.show(ui, |ui| {
                 ui.set_min_width(ctx.viewport_rect().width());
@@ -171,7 +174,7 @@ fn render_scenario_card(
         6.0,
         bg_color,
         egui::Stroke::new(
-            if is_current { 2.0 } else { 1.0 },
+            if is_current { 2.0 } else { 1.0_f32 },
             if is_current {
                 egui::Color32::from_rgb(85, 153, 221)
             } else {

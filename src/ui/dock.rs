@@ -340,7 +340,10 @@ fn render_help_overlay(ctx: &egui::Context) {
             egui::Frame::NONE
                 .fill(egui::Color32::from_rgba_premultiplied(26, 26, 36, 245))
                 .inner_margin(16.0)
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 60, 80))),
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    egui::Color32::from_rgb(60, 60, 80),
+                )),
         )
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;

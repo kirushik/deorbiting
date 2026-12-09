@@ -396,7 +396,7 @@ fn render_celestial_card(
             egui::Frame::NONE
                 .fill(colors::CARD_BG)
                 .inner_margin(12.0)
-                .stroke(egui::Stroke::new(1.0, colors::CARD_BORDER))
+                .stroke(egui::Stroke::new(1.0_f32, colors::CARD_BORDER))
                 .corner_radius(4.0),
         )
         .show(ctx, |ui| {
@@ -490,7 +490,7 @@ fn render_asteroid_card(
             egui::Frame::NONE
                 .fill(colors::CARD_BG)
                 .inner_margin(12.0)
-                .stroke(egui::Stroke::new(1.0, colors::CARD_BORDER))
+                .stroke(egui::Stroke::new(1.0_f32, colors::CARD_BORDER))
                 .corner_radius(4.0),
         )
         .show(ctx, |ui| {
@@ -589,7 +589,7 @@ fn render_asteroid_card(
                                 color.b() / 2,
                                 200,
                             ))
-                            .stroke(egui::Stroke::new(1.5, color)),
+                            .stroke(egui::Stroke::new(1.5_f32, color)),
                         )
                         .on_hover_text(method.name());
 
