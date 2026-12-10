@@ -106,12 +106,19 @@ impl ContinuousDeflector {
     /// mission time runs out. Predictions integrate into the future with a
     /// snapshot of the deflector, so they can't rely on its current state.
     pub fn pushes_at(&self, t: f64) -> bool {
+        self.thrust_window()
+            .is_some_and(|(start, end)| t >= start && t < end)
+    }
+
+    /// The planned thrust window `[start, end)` in simulation seconds: from
+    /// arrival for the payload's operating duration. `None` once finished.
+    pub fn thrust_window(&self) -> Option<(f64, f64)> {
         let start = match self.state {
             ContinuousDeflectorState::EnRoute { arrival_time } => arrival_time,
             ContinuousDeflectorState::Operating { started_at, .. } => started_at,
-            _ => return false,
+            _ => return None,
         };
-        t >= start && t < start + self.payload.operating_duration()
+        Some((start, start + self.payload.operating_duration()))
     }
 
     /// Check if this deflector's mission is complete (for any reason).
@@ -285,9 +292,12 @@ fn update_continuous_deflectors(
         match &deflector.state {
             ContinuousDeflectorState::EnRoute { arrival_time } => {
                 if current_time >= *arrival_time {
-                    // Transition to operating
+                    // Transition to operating. The mission clock starts at
+                    // arrival, not now: predictions use the same timeline.
+                    // (Physics usually makes this transition first, mid-step.)
+                    let started_at = *arrival_time;
                     deflector.state = ContinuousDeflectorState::Operating {
-                        started_at: current_time,
+                        started_at,
                         fuel_consumed: 0.0,
                         accumulated_delta_v: 0.0,
                     };
@@ -304,11 +314,10 @@ fn update_continuous_deflectors(
             }
             ContinuousDeflectorState::Operating {
                 started_at,
-                fuel_consumed,
                 accumulated_delta_v,
+                ..
             } => {
                 let started_at = *started_at;
-                let fuel_consumed = *fuel_consumed;
                 let accumulated_delta_v = *accumulated_delta_v;
 
                 // Check if target still exists
@@ -318,29 +327,23 @@ fn update_continuous_deflectors(
                     continue;
                 }
 
-                // Check for mission completion based on payload type
-                let should_complete = match &deflector.payload {
-                    ContinuousPayload::IonBeam { fuel_mass_kg, .. } => {
-                        fuel_consumed >= *fuel_mass_kg
-                    }
-                    ContinuousPayload::LaserAblation {
-                        mission_duration, ..
-                    } => (current_time - started_at) >= *mission_duration,
-                    ContinuousPayload::SolarSail {
-                        mission_duration, ..
-                    } => (current_time - started_at) >= *mission_duration,
-                };
+                // The mission ends when its fuel or time runs out: for an ion
+                // beam, fuel burns at a constant rate, so both are a fixed
+                // time after the start (the thrust window physics and
+                // predictions use).
+                let ended_at = started_at + deflector.payload.operating_duration();
+                let should_complete = current_time >= ended_at;
 
                 if should_complete {
                     let new_state =
                         if matches!(deflector.payload, ContinuousPayload::IonBeam { .. }) {
                             ContinuousDeflectorState::FuelDepleted {
-                                ended_at: current_time,
+                                ended_at,
                                 total_delta_v: accumulated_delta_v,
                             }
                         } else {
                             ContinuousDeflectorState::Complete {
-                                ended_at: current_time,
+                                ended_at,
                                 total_delta_v: accumulated_delta_v,
                             }
                         };
@@ -449,8 +452,26 @@ pub fn update_deflector_progress(
     deflector: &mut ContinuousDeflector,
     asteroid_mass: f64,
     asteroid_pos: DVec2,
-    dt: f64,
+    step_start: f64,
+    step: f64,
 ) {
+    // Count only the part of the step inside the thrust window, so a step
+    // crossing arrival or the end of the mission is accounted exactly.
+    let Some((start, end)) = deflector.thrust_window() else {
+        return;
+    };
+    let dt = (step_start + step).min(end) - step_start.max(start);
+    if dt <= 0.0 {
+        return;
+    }
+    if let ContinuousDeflectorState::EnRoute { arrival_time } = deflector.state {
+        deflector.state = ContinuousDeflectorState::Operating {
+            started_at: arrival_time,
+            fuel_consumed: 0.0,
+            accumulated_delta_v: 0.0,
+        };
+        info!("{} deflector arrived and began operating", deflector.payload.name());
+    }
     if let ContinuousDeflectorState::Operating {
         fuel_consumed,
         accumulated_delta_v,
@@ -572,6 +593,69 @@ mod tests {
         assert_eq!(thrust_at(&d, arrival - DAY), 0.0);
         assert!(thrust_at(&d, arrival + DAY) > 0.0);
         assert_eq!(thrust_at(&d, arrival + d.payload.operating_duration() + DAY), 0.0);
+    }
+
+    fn fuel_and_dv(d: &ContinuousDeflector) -> (f64, f64) {
+        match d.state {
+            ContinuousDeflectorState::Operating { fuel_consumed, accumulated_delta_v, .. } => {
+                (fuel_consumed, accumulated_delta_v)
+            }
+            ref other => panic!("expected Operating, got {other:?}"),
+        }
+    }
+
+    fn ion_burn_rate(d: &ContinuousDeflector) -> f64 {
+        let ContinuousPayload::IonBeam { thrust_n, specific_impulse, .. } = d.payload else {
+            unreachable!()
+        };
+        ion_fuel_consumption_rate(thrust_n, specific_impulse)
+    }
+
+    /// Regression: a physics step that crossed the end of the mission counted
+    /// fuel and delivered delta-v for the whole step.
+    #[test]
+    fn progress_counts_only_the_part_of_a_step_inside_the_mission() {
+        let mut d = deflector(ContinuousPayload::ion_beam_default(), operating_since(0.0));
+        let end = d.payload.operating_duration();
+        let pos = DVec2::new(AU_TO_METERS, 0.0);
+        update_deflector_progress(&mut d, 1e10, pos, end - 10.0 * DAY, 20.0 * DAY);
+        let (fuel, dv) = fuel_and_dv(&d);
+        let expected = ion_burn_rate(&d) * 10.0 * DAY;
+        assert!((fuel / expected - 1.0).abs() < 1e-9, "fuel {fuel} vs {expected}");
+        let expected_dv = ion_beam_acceleration(50_000.0, 1e10) * 10.0 * DAY;
+        assert!((dv / expected_dv - 1.0).abs() < 1e-9, "dv {dv} vs {expected_dv}");
+
+        // A step wholly after the end counts nothing.
+        update_deflector_progress(&mut d, 1e10, pos, end + DAY, DAY);
+        assert_eq!(fuel_and_dv(&d), (fuel, dv));
+    }
+
+    /// Regression: live physics ignored a deflector until the frame after it
+    /// arrived and started its mission clock then, up to a physics tick late
+    /// (15 days at 1000x), while predictions start it exactly at arrival.
+    #[test]
+    fn mission_starts_at_arrival_inside_a_step() {
+        let arrival = 100.0 * DAY;
+        let mut d = deflector(
+            ContinuousPayload::ion_beam_default(),
+            ContinuousDeflectorState::EnRoute { arrival_time: arrival },
+        );
+        let pos = DVec2::new(AU_TO_METERS, 0.0);
+        update_deflector_progress(&mut d, 1e10, pos, arrival - 5.0 * DAY, 15.0 * DAY);
+        let ContinuousDeflectorState::Operating { started_at, fuel_consumed, .. } = d.state else {
+            panic!("should be operating after a step past arrival, got {:?}", d.state);
+        };
+        assert_eq!(started_at, arrival);
+        let expected = ion_burn_rate(&d) * 10.0 * DAY;
+        assert!((fuel_consumed / expected - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn progress_before_arrival_changes_nothing() {
+        let state = ContinuousDeflectorState::EnRoute { arrival_time: 100.0 * DAY };
+        let mut d = deflector(ContinuousPayload::ion_beam_default(), state);
+        update_deflector_progress(&mut d, 1e10, DVec2::new(AU_TO_METERS, 0.0), 0.0, DAY);
+        assert!(matches!(d.state, ContinuousDeflectorState::EnRoute { .. }));
     }
 
     #[test]

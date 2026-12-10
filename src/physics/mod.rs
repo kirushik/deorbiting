@@ -189,7 +189,9 @@ fn physics_step(
             // This allows us to include continuous thrust in the acceleration calculation
             let deflector_snapshot: Vec<(Entity, ContinuousDeflector)> = deflectors
                 .iter()
-                .filter(|(_, d)| d.target == entity && d.is_operating())
+                // En-route ones too: thrust is gated by each deflector's thrust
+                // window, so it starts exactly at arrival, mid-step if need be.
+                .filter(|(_, d)| d.target == entity && !d.is_finished())
                 .map(|(e, d)| (e, d.clone()))
                 .collect();
 
@@ -232,7 +234,13 @@ fn physics_step(
             // Update deflector progress (fuel consumption, accumulated delta-v)
             for (deflector_entity, _) in &deflector_snapshot {
                 if let Ok((_, mut deflector)) = deflectors.get_mut(*deflector_entity) {
-                    update_deflector_progress(&mut deflector, asteroid_mass, ias15.pos, step_taken);
+                    update_deflector_progress(
+                        &mut deflector,
+                        asteroid_mass,
+                        ias15.pos,
+                        sim_t,
+                        step_taken,
+                    );
                 }
             }
 
