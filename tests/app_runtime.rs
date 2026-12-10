@@ -11,7 +11,8 @@ use bevy::prelude::*;
 use deorbiting::asteroid::Asteroid;
 use deorbiting::camera::{CameraState, MainCamera};
 use deorbiting::render::{ImpactEffect, ImpactEffectType, SpawnImpactEffectEvent};
-use deorbiting::prediction::{PredictionSettings, PredictionState};
+use deorbiting::interceptor::{DeflectionPayload, Interceptor, InterceptorState};
+use deorbiting::prediction::{PredictionSettings, PredictionState, TrajectoryPath};
 use deorbiting::types::{BodyState, SimulationTime};
 
 use headless::{run_frames, started_app};
@@ -153,4 +154,76 @@ fn keyboard_zoom_updates_camera_state() {
     assert!(scale > before * 1.1, "holding '-' should zoom out: {before} -> {scale}");
     let zoom = app.world().resource::<CameraState>().zoom;
     assert_eq!(zoom, scale, "CameraState::zoom should follow the camera");
+}
+
+fn asteroid_entity(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    let mut q = world.query_filtered::<Entity, With<Asteroid>>();
+    q.single(world).expect("the default scenario has one asteroid")
+}
+
+fn trajectory(app: &mut App) -> TrajectoryPath {
+    let world = app.world_mut();
+    let mut q = world.query_filtered::<&TrajectoryPath, With<Asteroid>>();
+    q.single(world).expect("the asteroid has a trajectory").clone()
+}
+
+/// Average velocity along the predicted path over its first ~day.
+fn predicted_initial_velocity(path: &TrajectoryPath, from: DVec2, now: f64) -> DVec2 {
+    let p = path
+        .points
+        .iter()
+        .find(|p| p.time > now + 0.5 * 86_400.0)
+        .expect("prediction should reach past half a day");
+    (p.pos - from) / (p.time - now)
+}
+
+/// Regression: a kinetic impact changed the asteroid's velocity and marked
+/// predictions dirty, but the trajectory cache kept extending the old,
+/// pre-impact path, which still started at the asteroid. The new path only
+/// showed after something else invalidated the cache.
+#[test]
+fn prediction_follows_the_asteroid_after_an_impact() {
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    run_frames(&mut app, 30); // a cached prediction exists
+
+    let target = asteroid_entity(&mut app);
+    let now = app.world().resource::<SimulationTime>().current;
+    let before = {
+        let mut e = app.world_mut().entity_mut(target);
+        let mut s = e.get_mut::<BodyState>().unwrap();
+        s.mass = 1e10;
+        s.clone()
+    };
+    // dv = beta * m * |v| / M: a tenth of the asteroid's speed, ~3 km/s,
+    // sideways. Over a day gravity bends the path by far less.
+    let sideways = before.vel.perp().normalize();
+    app.world_mut().spawn(Interceptor {
+        id: 0,
+        target,
+        payload: DeflectionPayload::Kinetic { mass_kg: 1e9, beta: 1.0 },
+        launch_time: now - 86_400.0,
+        arrival_time: now,
+        launch_position: DVec2::ZERO,
+        arrival_position: before.pos,
+        deflection_direction: sideways,
+        state: InterceptorState::InFlight,
+        transfer_arc: Vec::new(),
+        departure_velocity: DVec2::ZERO,
+    });
+    run_frames(&mut app, 30);
+
+    let after = asteroid_state(&mut app);
+    let dv = after.vel - before.vel;
+    assert!(dv.length() > 1_000.0, "the impact should have applied ~3 km/s, got {dv:?}");
+
+    let predicted = predicted_initial_velocity(&trajectory(&mut app), after.pos, now);
+    let off_new = (predicted - after.vel).length();
+    let off_old = (predicted - before.vel).length();
+    assert!(
+        off_new < 0.1 * dv.length(),
+        "the prediction should start along the new velocity: it is {off_new:.0} m/s \
+         from it and {off_old:.0} m/s from the pre-impact velocity"
+    );
 }

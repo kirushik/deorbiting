@@ -24,7 +24,7 @@ use crate::ephemeris::{CelestialBodyId, Ephemeris};
 use crate::interceptor::{TRANSFER_ARC_POINTS, generate_transfer_arc, predict_asteroid_at_time};
 use crate::lambert::solve_lambert_auto;
 use crate::physics::IntegratorStates;
-use crate::prediction::{PredictionState, mark_prediction_dirty};
+use crate::prediction::{PredictionState, mark_asteroid_changed};
 use crate::types::{AU_TO_METERS, BodyState, GM_SUN, SimulationTime};
 
 use self::thrust::{
@@ -281,7 +281,7 @@ fn update_continuous_deflectors(
 
                     // Reset integrator for new forces
                     integrator_states.remove(deflector.target);
-                    mark_prediction_dirty(&mut prediction_state);
+                    mark_asteroid_changed(&mut prediction_state, deflector.target);
 
                     info!(
                         "{} deflector arrived and began operating",
@@ -336,7 +336,7 @@ fn update_continuous_deflectors(
 
                     // Reset integrator since forces changed
                     integrator_states.remove(deflector.target);
-                    mark_prediction_dirty(&mut prediction_state);
+                    mark_asteroid_changed(&mut prediction_state, deflector.target);
 
                     info!(
                         "{} deflector mission complete. Total Δv: {:.4} mm/s",

@@ -106,6 +106,9 @@ pub struct TrajectoryPath {
 pub struct PredictionState {
     /// Set when prediction needs recalculation.
     needs_update: bool,
+    /// Asteroids whose state or forces changed outside physics: their cached
+    /// trajectories can't be extended and must be recomputed.
+    changed_asteroids: Vec<Entity>,
     /// Frame counter for periodic updates.
     frame_counter: u32,
     /// Last selected entity (to detect selection changes).
@@ -435,6 +438,10 @@ fn predict_trajectory(
         Some(SelectableBody::Asteroid(entity)) => Some(entity),
         _ => None,
     };
+
+    for entity in std::mem::take(&mut state.changed_asteroids) {
+        cache.invalidate_entity(entity);
+    }
 
     // Collect all asteroid entities for cache cleanup
     let all_entities: Vec<Entity> = asteroids.iter().map(|(e, _, _)| e).collect();
@@ -1092,10 +1099,25 @@ fn trajectory_color(
     }
 }
 
-/// Mark prediction as needing update.
-/// Call this when velocity is changed (e.g., from velocity handle drag).
+/// Refresh predictions on the next frame.
+///
+/// Cached trajectories are kept and extended. If an asteroid itself changed,
+/// use [`mark_asteroid_changed`] instead.
 pub fn mark_prediction_dirty(state: &mut PredictionState) {
     state.needs_update = true;
+}
+
+/// Recompute one asteroid's prediction from scratch on the next frame.
+///
+/// Call this whenever its position, velocity or mass, or the forces on it,
+/// change outside the physics step: drags, impacts, deflector state changes,
+/// edits. Its cached trajectory was integrated from the old state and can't
+/// simply be extended.
+pub fn mark_asteroid_changed(state: &mut PredictionState, entity: Entity) {
+    state.needs_update = true;
+    if !state.changed_asteroids.contains(&entity) {
+        state.changed_asteroids.push(entity);
+    }
 }
 
 #[cfg(test)]

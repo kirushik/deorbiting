@@ -12,7 +12,7 @@ use bevy_egui::input::egui_wants_any_keyboard_input;
 use crate::asteroid::{Asteroid, ResetEvent};
 use crate::camera::{MAX_ZOOM, MIN_ZOOM, MainCamera, RENDER_SCALE, ZOOM_SPEED};
 use crate::physics::IntegratorStates;
-use crate::prediction::{PredictionState, mark_prediction_dirty};
+use crate::prediction::{PredictionState, mark_asteroid_changed};
 use bevy_egui::EguiPrimaryContextPass;
 
 use crate::render::SelectedBody;
@@ -227,7 +227,7 @@ fn handle_asteroid_drag(
 
         // Real-time preview
         if (body_state.pos - old_pos).length() > 1e6 {
-            mark_prediction_dirty(&mut prediction_state);
+            mark_asteroid_changed(&mut prediction_state, entity);
         }
     }
 
@@ -237,7 +237,7 @@ fn handle_asteroid_drag(
     {
         if asteroids.contains(entity) {
             integrator_states.remove(entity);
-            mark_prediction_dirty(&mut prediction_state);
+            mark_asteroid_changed(&mut prediction_state, entity);
             info!("Asteroid repositioned, velocity preserved");
         }
         drag_state.dragging = None;

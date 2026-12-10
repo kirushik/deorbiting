@@ -250,7 +250,7 @@ fn handle_velocity_drag(
 
         // Real-time preview
         if (body_state.vel - old_vel).length() > 10.0 {
-            crate::prediction::mark_prediction_dirty(&mut prediction_state);
+            crate::prediction::mark_asteroid_changed(&mut prediction_state, target_entity);
         }
     }
 
@@ -260,7 +260,7 @@ fn handle_velocity_drag(
             // Only update if entity still exists
             if asteroids.contains(target_entity) {
                 integrator_states.remove(target_entity);
-                crate::prediction::mark_prediction_dirty(&mut prediction_state);
+                crate::prediction::mark_asteroid_changed(&mut prediction_state, target_entity);
 
                 if let Ok((_, _, body_state)) = asteroids.get(target_entity) {
                     info!(

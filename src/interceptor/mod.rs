@@ -17,7 +17,9 @@ use crate::camera::RENDER_SCALE;
 use crate::ephemeris::{CelestialBodyId, Ephemeris};
 use crate::lambert::solve_lambert_auto;
 use crate::physics::{IntegratorStates, compute_acceleration};
-use crate::prediction::{PredictionState, TrajectoryPath, mark_prediction_dirty};
+use crate::prediction::{
+    PredictionState, TrajectoryPath, mark_asteroid_changed, mark_prediction_dirty,
+};
 use crate::types::{AU_TO_METERS, BodyState, GM_SUN, SimulationTime};
 
 pub use payload::DeflectionPayload;
@@ -570,8 +572,8 @@ fn update_interceptors(
                 // Reset integrator state for new velocity
                 integrator_states.remove(interceptor.target);
 
-                // Trigger trajectory recalculation
-                mark_prediction_dirty(&mut prediction_state);
+                // Recompute its trajectory from the new velocity
+                mark_asteroid_changed(&mut prediction_state, interceptor.target);
 
                 // Spawn appropriate impact effect based on payload type
                 let effect_type = match &interceptor.payload {
@@ -898,7 +900,7 @@ fn handle_asteroid_splitting(
             color2,
         );
 
-        // Mark predictions dirty
+        // New fragments have no cached trajectory; just refresh
         mark_prediction_dirty(&mut prediction_state);
 
         info!(
