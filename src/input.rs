@@ -7,6 +7,7 @@ use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::EguiContexts;
+use bevy_egui::input::egui_wants_any_keyboard_input;
 
 use crate::asteroid::{Asteroid, ResetEvent};
 use crate::camera::{MAX_ZOOM, MIN_ZOOM, MainCamera, RENDER_SCALE, ZOOM_SPEED};
@@ -40,8 +41,13 @@ impl Plugin for InputPlugin {
                 EguiPrimaryContextPass,
                 InputSystemSet::PositionDrag.after(InputSystemSet::VelocityDrag),
             )
-            // Keyboard shortcuts don't use egui - run in Update
-            .add_systems(Update, keyboard_shortcuts)
+            // Keyboard shortcuts don't use egui - run in Update. They pause
+            // while egui has keyboard focus, so typing a number into a field
+            // doesn't also change the simulation speed.
+            .add_systems(
+                Update,
+                keyboard_shortcuts.run_if(not(egui_wants_any_keyboard_input)),
+            )
             // Asteroid drag uses egui - run in EguiPrimaryContextPass
             .add_systems(
                 EguiPrimaryContextPass,

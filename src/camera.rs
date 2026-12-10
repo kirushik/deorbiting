@@ -279,9 +279,11 @@ fn detect_double_click(
     mut focus: ResMut<CameraFocus>,
     time: Res<Time>,
     drag_state: Res<DragState>,
+    egui_input: Res<bevy_egui::input::EguiWantsInput>,
 ) {
-    // Skip double-click detection during asteroid drag
-    if drag_state.dragging.is_some() {
+    // Skip double-click detection during asteroid drag, or when the click
+    // lands on the UI (e.g. double-clicking a value in the context card)
+    if drag_state.dragging.is_some() || egui_input.wants_any_pointer_input() {
         return;
     }
 
