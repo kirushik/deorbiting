@@ -7,8 +7,9 @@ mod headless;
 
 use bevy::prelude::*;
 
+use deorbiting::asteroid::Asteroid;
 use deorbiting::prediction::{PredictionSettings, PredictionState};
-use deorbiting::types::SimulationTime;
+use deorbiting::types::{BodyState, SimulationTime};
 
 use headless::{run_frames, started_app};
 
@@ -46,5 +47,43 @@ fn predictions_keep_refreshing_while_time_runs() {
         "over {} frames predictions should refresh every {interval} frames, \
          but refreshed at sim times {refreshes:?}",
         4 * interval
+    );
+}
+
+fn asteroid_state(app: &mut App) -> BodyState {
+    let world = app.world_mut();
+    let mut q = world.query_filtered::<&BodyState, With<Asteroid>>();
+    q.single(world).expect("the default scenario has one asteroid").clone()
+}
+
+/// Regression: the last integrator step of a physics tick was capped to the
+/// time remaining only when more than `min_dt` (60 s) remained. With less
+/// left, a full adaptive step (an hour or more) ran anyway, so the asteroid
+/// moved ahead of the clock and of the planets.
+#[test]
+fn asteroid_moves_no_further_than_the_clock_allows() {
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    {
+        let mut time = app.world_mut().resource_mut::<SimulationTime>();
+        time.paused = false;
+        // About 30 simulated seconds per physics tick: below min_dt.
+        time.scale = 30.0 / (Time::<Fixed>::default().timestep().as_secs_f64() * 86_400.0);
+    }
+
+    let before = asteroid_state(&mut app);
+    let t0 = app.world().resource::<SimulationTime>().current;
+    run_frames(&mut app, 20);
+    let after = asteroid_state(&mut app);
+    let clock = app.world().resource::<SimulationTime>().current - t0;
+
+    assert!(clock > 0.0, "the clock should advance");
+    // Over a few minutes the path is a straight line to within far below 1%.
+    let expected = before.vel.length() * clock;
+    let moved = (after.pos - before.pos).length();
+    assert!(
+        (moved / expected - 1.0).abs() < 0.01,
+        "clock advanced {clock:.0} s, so the asteroid should move {expected:.0} m, \
+         but it moved {moved:.0} m"
     );
 }
