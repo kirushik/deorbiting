@@ -142,7 +142,8 @@ fn physics_step(
         let mut collided = false;
 
         // Run IAS15 steps until we've covered the target time delta
-        while elapsed < target_dt {
+        // (to within a microsecond, so rounding never forces a near-zero step)
+        while target_dt - elapsed > 1e-6 {
             // Compute current simulation time precisely
             let sim_t = start_time + elapsed;
 
@@ -175,8 +176,12 @@ fn physics_step(
             // This ensures physics time exactly matches simulation clock advancement.
             // Without this cap, IAS15's adaptive timestep could take a step larger
             // than target_dt, causing the asteroid to advance more than the clock.
+            // The cut-short step may be below min_dt; afterwards the adaptive
+            // step size is restored, so one short step doesn't slow the next tick.
             let remaining = target_dt - elapsed;
-            if ias15.dt > remaining && remaining > config.min_dt {
+            let adaptive_dt = ias15.dt;
+            let cut_short = adaptive_dt > remaining;
+            if cut_short {
                 ias15.dt = remaining;
             }
 
@@ -184,7 +189,9 @@ fn physics_step(
             // This allows us to include continuous thrust in the acceleration calculation
             let deflector_snapshot: Vec<(Entity, ContinuousDeflector)> = deflectors
                 .iter()
-                .filter(|(_, d)| d.target == entity && d.is_operating())
+                // En-route ones too: thrust is gated by each deflector's thrust
+                // window, so it starts exactly at arrival, mid-step if need be.
+                .filter(|(_, d)| d.target == entity && !d.is_finished())
                 .map(|(e, d)| (e, d.clone()))
                 .collect();
 
@@ -220,11 +227,20 @@ fn physics_step(
             // Advance elapsed time (single accumulation from zero)
             let step_taken = ias15.dt_last_done;
             elapsed += step_taken;
+            if cut_short {
+                ias15.dt = adaptive_dt;
+            }
 
             // Update deflector progress (fuel consumption, accumulated delta-v)
             for (deflector_entity, _) in &deflector_snapshot {
                 if let Ok((_, mut deflector)) = deflectors.get_mut(*deflector_entity) {
-                    update_deflector_progress(&mut deflector, asteroid_mass, ias15.pos, step_taken);
+                    update_deflector_progress(
+                        &mut deflector,
+                        asteroid_mass,
+                        ias15.pos,
+                        sim_t,
+                        step_taken,
+                    );
                 }
             }
 

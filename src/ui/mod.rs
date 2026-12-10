@@ -60,7 +60,11 @@ impl Plugin for UiPlugin {
             .init_resource::<icons::FontsInitialized>()
             .init_resource::<box_selection::BoxSelectionState>()
             // Keyboard shortcuts don't need egui context - can stay in Update
-            .add_systems(Update, scenario_drawer::scenario_drawer_keyboard)
+            .add_systems(
+                Update,
+                scenario_drawer::scenario_drawer_keyboard
+                    .run_if(not(bevy_egui::input::egui_wants_any_keyboard_input)),
+            )
             // Font initialization MUST run before any UI systems that use icons
             .add_systems(EguiPrimaryContextPass, icons::setup_fonts)
             // UI systems run in EguiPrimaryContextPass AFTER fonts are initialized

@@ -68,6 +68,34 @@ impl Default for ContinuousPayload {
 }
 
 impl ContinuousPayload {
+    /// How long the deflector pushes once it arrives, in seconds: until the
+    /// fuel runs out for an ion beam, the mission duration otherwise.
+    pub fn operating_duration(&self) -> f64 {
+        match self {
+            ContinuousPayload::IonBeam {
+                thrust_n,
+                fuel_mass_kg,
+                specific_impulse,
+                ..
+            } => {
+                let mdot = super::thrust::ion_fuel_consumption_rate(*thrust_n, *specific_impulse);
+                // No fuel, or no burn rate (zero thrust, invalid Isp): nothing
+                // to push with, rather than a free push that never ends.
+                if *fuel_mass_kg > 0.0 && mdot > 0.0 {
+                    fuel_mass_kg / mdot
+                } else {
+                    0.0
+                }
+            }
+            ContinuousPayload::LaserAblation {
+                mission_duration, ..
+            }
+            | ContinuousPayload::SolarSail {
+                mission_duration, ..
+            } => *mission_duration,
+        }
+    }
+
     /// Default ion beam shepherd configuration.
     ///
     /// Parameters inflated for effectiveness at gameplay timescales.

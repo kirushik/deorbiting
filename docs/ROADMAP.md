@@ -165,7 +165,7 @@
 
 1. **Continuous Deflection Methods:**
    - Ion Beam Shepherd (hovering spacecraft with ion exhaust)
-   - Gravity Tractor (gravitational pull from nearby spacecraft)
+   - Gravity Tractor (gravitational pull from nearby spacecraft); later removed: too slow for gameplay timescales, redundant with the ion beam
    - Laser Ablation (surface vaporization for thrust)
    - Solar Sail (radiation pressure deflection)
 

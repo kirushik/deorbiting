@@ -7,7 +7,7 @@ An orbital mechanics simulator for exploring asteroid deflection scenarios. Pan 
 - Real-time 2D solar system simulation with accurate orbital mechanics
 - Interactive trajectory editing: drag velocity vectors to see orbit changes instantly
 - Six scenarios: from Earth collision courses to Jupiter gravity assists
-- Deflection methods: kinetic impactors, nuclear standoff, ion beams, gravity tractors, laser ablation, solar sails
+- Deflection methods: kinetic impactors, nuclear standoff and split, ion beams, laser ablation, solar sails
 
 Physics uses the Velocity Verlet integrator with gravity from the Sun and all 8 planets. Asteroid trajectories update in real time as you adjust parameters.
 
@@ -18,7 +18,7 @@ Pre-built binaries are available from [GitHub Releases](https://github.com/kirus
 | Platform | File | Notes |
 |----------|------|-------|
 | Linux | `deorbiting_vX.Y.Z_linux_x86_64` | Make executable: `chmod +x` |
-| Windows | `deorbiting_vX.Y.Z_windows_x86_64.zip` | Extract and run |
+| Windows | `deorbiting_vX.Y.Z_windows_x86_64.exe` | Run directly |
 | macOS | `deorbiting_vX.Y.Z_macos_universal` | Unsigned; right-click → Open on first launch |
 
 Requires a GPU with OpenGL 3.3+ or Vulkan support.
@@ -61,19 +61,20 @@ Output in `target/dist/`. Binary is ~18MB larger but fully self-contained.
 
 | Action | Input |
 |--------|-------|
-| Pan | Left-click drag or middle-click drag |
+| Pan | Middle-click drag |
 | Zoom | Scroll wheel |
 | Select body | Left-click |
-| Edit velocity | Drag the cyan arrow on selected asteroid |
+| Select the asteroid nearest an area's center | Left-click drag on empty space |
+| Edit velocity | Drag the green arrow on selected asteroid |
 | Focus on point | Double-click |
 | Play/Pause | Space |
 | Time scale | 1-4 keys |
-| Scenario menu | Escape or M |
+| Scenario menu | Escape |
 | Reset scenario | R |
 
 ## Scenarios
 
-1. **Earth Collision Course** — Tutorial: asteroid heading for Earth in ~23 days
+1. **Earth Collision Course** — Tutorial: asteroid on a collision course with Earth
 2. **Apophis Flyby** — Watch orbital period change after a close approach
 3. **Jupiter Slingshot** — Classic gravity assist, asteroid gains ~10 km/s
 4. **Interstellar Visitor** — Oumuamua-style hyperbolic trajectory
@@ -89,7 +90,6 @@ Output in `target/dist/`. Binary is ~18MB larger but fully self-contained.
 
 **Continuous** (spacecraft operates over months):
 - Ion beam shepherd — Ion exhaust pushes asteroid
-- Gravity tractor — Gravitational pull from nearby spacecraft
 - Laser ablation — Surface vaporization from focused light
 - Solar sail — Radiation pressure deflection
 

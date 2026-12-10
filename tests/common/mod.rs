@@ -1,4 +1,5 @@
 //! Common test utilities for integration tests.
+#![allow(dead_code)] // each test file uses a different subset
 
 use bevy::math::DVec2;
 use deorbiting::types::{AU_TO_METERS, GM_SUN, SECONDS_PER_DAY};

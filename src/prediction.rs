@@ -38,6 +38,7 @@ impl Plugin for PredictionPlugin {
                 Update,
                 (
                     track_selection_changes,
+                    count_prediction_frames,
                     predict_trajectory.run_if(should_run_prediction),
                     draw_trajectory,
                 )
@@ -105,12 +106,22 @@ pub struct TrajectoryPath {
 pub struct PredictionState {
     /// Set when prediction needs recalculation.
     needs_update: bool,
+    /// Asteroids whose state or forces changed outside physics: their cached
+    /// trajectories can't be extended and must be recomputed.
+    changed_asteroids: Vec<Entity>,
     /// Frame counter for periodic updates.
     frame_counter: u32,
     /// Last selected entity (to detect selection changes).
     last_selected: Option<Entity>,
     /// Last simulation time when prediction was calculated.
     last_sim_time: f64,
+}
+
+impl PredictionState {
+    /// Simulation time at which predictions were last recalculated.
+    pub fn last_update_sim_time(&self) -> f64 {
+        self.last_sim_time
+    }
 }
 
 /// Integrator state that can be continued from where we left off.
@@ -330,6 +341,15 @@ fn track_selection_changes(
     // simulation time - the frame-based update interval handles that smoothly.
 }
 
+/// Advance the frame counter behind periodic prediction updates.
+///
+/// Runs every frame, before `should_run_prediction`: counting inside the
+/// gated system itself meant the counter stopped once it reset, so periodic
+/// updates never resumed.
+fn count_prediction_frames(mut state: ResMut<PredictionState>) {
+    state.frame_counter = state.frame_counter.saturating_add(1);
+}
+
 /// Run condition: should we run prediction this frame?
 fn should_run_prediction(state: Res<PredictionState>, settings: Res<PredictionSettings>) -> bool {
     state.needs_update || state.frame_counter >= settings.update_interval
@@ -383,10 +403,9 @@ fn find_dominant_body_from_sources(
 
 /// Compute trajectory prediction for ALL asteroids.
 ///
-/// Uses Velocity Verlet integrator for all trajectory visualization.
-/// This provides consistent, fast results suitable for interactive use.
-/// The actual simulation uses IAS15 for high accuracy, but the displayed
-/// trajectory preview uses Verlet which is accurate enough for visualization.
+/// Uses Velocity Verlet, like the live simulation, with coarser steps (see
+/// `PredictionConfig`): fast enough for interactive use and accurate enough
+/// for visualization.
 ///
 /// # Incremental Extension
 /// When not dragging, uses TrajectoryCache to extend trajectories incrementally.
@@ -407,9 +426,6 @@ fn predict_trajectory(
     position_drag: Res<DragState>,
     camera: Res<CameraState>,
 ) {
-    // Increment frame counter
-    state.frame_counter += 1;
-
     // Check if we're in interactive drag mode (either position or velocity)
     let is_dragging = velocity_drag.dragging || position_drag.dragging.is_some();
 
@@ -421,6 +437,10 @@ fn predict_trajectory(
         Some(SelectableBody::Asteroid(entity)) => Some(entity),
         _ => None,
     };
+
+    for entity in std::mem::take(&mut state.changed_asteroids) {
+        cache.invalidate_entity(entity);
+    }
 
     // Collect all asteroid entities for cache cleanup
     let all_entities: Vec<Entity> = asteroids.iter().map(|(e, _, _)| e).collect();
@@ -486,6 +506,7 @@ fn predict_trajectory(
                 &deflector_snapshot,
                 continuation,
                 per_asteroid_budget,
+                sim_time.current,
             );
 
             // Update budget with measured performance
@@ -605,12 +626,12 @@ fn prune_old_points(trajectory: &mut TrajectoryPath, current_time: f64) {
     // Keep some buffer (1 day) to avoid visual popping
     let cutoff = current_time - 86400.0;
 
-    // Find first point that's after cutoff
+    // Find first point that's after cutoff (none: every point is stale)
     let keep_from = trajectory
         .points
         .iter()
         .position(|p| p.time > cutoff)
-        .unwrap_or(0);
+        .unwrap_or(trajectory.points.len());
 
     if keep_from > 0 {
         trajectory.points.drain(0..keep_from);
@@ -812,6 +833,7 @@ fn predict_with_verlet_continue(
     deflectors: &[ContinuousDeflector],
     continuation: ContinuationState,
     step_budget: usize,
+    now: f64,
 ) -> PredictionResult {
     let config = PredictionConfig::default();
 
@@ -825,7 +847,10 @@ fn predict_with_verlet_continue(
     let mut dt = continuation.dt;
     let mut sim_t = continuation.sim_t;
     let mut step = continuation.steps;
-    let end_t = sim_t + settings.max_time;
+    // Keep the forecast max_time ahead of now. It is bounded by time, not by
+    // a total step count: the count since the cache was created only grows,
+    // so capping it froze the forecast once reached.
+    let end_t = now + settings.max_time;
     let asteroid_mass = body_state.mass;
     let has_deflectors = !deflectors.is_empty();
 
@@ -852,9 +877,8 @@ fn predict_with_verlet_continue(
 
     // Use the adaptive step budget from PredictionBudget
     let max_steps_this_frame = step + step_budget;
-    let max_total_steps = settings.max_steps;
 
-    while step < max_steps_this_frame && step < max_total_steps && sim_t < end_t {
+    while step < max_steps_this_frame && sim_t < end_t {
         // Velocity Verlet integration
         let pos_new = pos + vel * dt + acc * (0.5 * dt * dt);
         let new_time = sim_t + dt;
@@ -1078,15 +1102,59 @@ fn trajectory_color(
     }
 }
 
-/// Mark prediction as needing update.
-/// Call this when velocity is changed (e.g., from velocity handle drag).
+/// Refresh predictions on the next frame.
+///
+/// Cached trajectories are kept and extended. If an asteroid itself changed,
+/// use [`mark_asteroid_changed`] instead.
 pub fn mark_prediction_dirty(state: &mut PredictionState) {
     state.needs_update = true;
+}
+
+/// Recompute one asteroid's prediction from scratch on the next frame.
+///
+/// Call this whenever its position, velocity or mass, or the forces on it,
+/// change outside the physics step: drags, impacts, deflector state changes,
+/// edits. Its cached trajectory was integrated from the old state and can't
+/// simply be extended.
+pub fn mark_asteroid_changed(state: &mut PredictionState, entity: Entity) {
+    state.needs_update = true;
+    if !state.changed_asteroids.contains(&entity) {
+        state.changed_asteroids.push(entity);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn path_with_times(times: &[f64]) -> TrajectoryPath {
+        TrajectoryPath {
+            points: times
+                .iter()
+                .map(|&time| TrajectoryPoint { pos: DVec2::ZERO, time, dominant_body: None })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pruning_drops_points_more_than_a_day_old() {
+        let day = 86_400.0;
+        let mut path = path_with_times(&[0.0, 5.0 * day, 9.5 * day, 12.0 * day]);
+        prune_old_points(&mut path, 10.0 * day);
+        let times: Vec<f64> = path.points.iter().map(|p| p.time).collect();
+        assert_eq!(times, vec![9.5 * day, 12.0 * day]);
+    }
+
+    /// Regression: when every point was stale, nothing matched the cutoff
+    /// and `unwrap_or(0)` kept them all.
+    #[test]
+    fn pruning_drops_everything_when_all_points_are_stale() {
+        let day = 86_400.0;
+        let mut path = path_with_times(&[0.0, 1.0 * day, 2.0 * day]);
+        prune_old_points(&mut path, 100.0 * day);
+        assert!(path.points.is_empty(), "kept {} stale points", path.points.len());
+    }
 
     #[test]
     fn test_trajectory_color_fades_with_distance() {

@@ -118,10 +118,10 @@ Where:
 |-----------|-------|
 | Default thrust | 50 kN |
 | Default fuel mass | 2,000,000 kg |
-| Specific impulse | 3000 s |
+| Specific impulse | 3500 s |
 | Hover distance | 200 m |
 
-**Effectiveness:** ~2.3 m/s delta-v over mission duration against a 300m asteroid
+**Effectiveness:** ~2.3 m/s delta-v over the mission against a 300m asteroid (3×10¹⁰ kg)
 
 **Visualization:** Cyan exhaust cone with 7 flickering lines and particle effects
 
@@ -192,10 +192,10 @@ Where:
 | Parameter | Value |
 |-----------|-------|
 | Default sail area | 10 km² |
-| Default duration | 1 year |
+| Default duration | 2 years |
 | Reflectivity | 0.9 |
 
-**Effectiveness:** ~17 m/s delta-v over mission duration against a 300m asteroid
+**Effectiveness:** ~17 m/s delta-v over the mission against a 300m asteroid (3×10¹⁰ kg) kept at 1 AU
 
 **Visualization:** Diamond shape perpendicular to sun direction, with incoming and reflected solar ray lines
 
@@ -222,7 +222,7 @@ Continuous methods support configurable thrust directions:
 
 ## Combined Effectiveness
 
-The test example `examples/test_continuous_deflection.rs` validates combined effectiveness:
+Combined effectiveness, as computed when the methods were tuned (the standalone check that produced this table was removed: it reimplemented the formulas instead of calling the app's code):
 
 | Method | Delta-v (300m asteroid) |
 |--------|------------------------|
@@ -263,4 +263,3 @@ Typical flight times:
 | `src/continuous/mod.rs` | Continuous deflector component and state machine |
 | `src/render/deflectors.rs` | Visualization for all continuous methods |
 | `src/lambert.rs` | Lambert solver for transfer orbits |
-| `examples/test_continuous_deflection.rs` | Validation of combined effectiveness |

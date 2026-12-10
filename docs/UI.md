@@ -178,7 +178,7 @@ Controls handled via mouse/keyboard without visible UI elements.
 ### Mouse
 - **Scroll Wheel**: Zoom in/out (logarithmic)
 - **Middle Mouse Drag**: Pan camera
-- **Left Mouse Drag** (on background): Pan camera
+- **Left Mouse Drag** (on background): Draw a selection box; selects the asteroid nearest its center
 - **Left Click** (on body): Select body
 - **Double-Click** (on body): Center camera on body
 

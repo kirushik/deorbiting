@@ -1,8 +1,15 @@
 # Physics Specification
 
-## 1. The Integrator: IAS15
+## 1. The Integrator
 
-We use **IAS15** (Integrator with Adaptive Step-size, 15th order), a Gauss-Radau quadrature-based integrator designed for gravitational dynamics.
+> **Status:** the code uses **Velocity Verlet** (2nd order, symplectic) with an
+> adaptive timestep (`src/physics/integrator.rs`). IAS15, described below, is
+> the planned upgrade; the integrator types keep their `IAS15State` /
+> `IAS15Config` names in anticipation. Everything in this section about
+> Gauss-Radau, 15th order and machine precision describes that target, not
+> the current code.
+
+The target is **IAS15** (Integrator with Adaptive Step-size, 15th order), a Gauss-Radau quadrature-based integrator designed for gravitational dynamics.
 
 ### Why IAS15?
  - **Adaptive timestep** with automatic error control - no manual tuning needed
@@ -60,8 +67,9 @@ Consider porting from REBOUND (C, BSD license) or implementing from the paper. K
 
 ### Physics Execution
  - Physics runs in Bevy's `FixedUpdate` schedule
- - IAS15 adapts its internal timestep automatically based on orbital dynamics
- - Multiple IAS15 substeps may occur per frame at high time acceleration
+ - The integrator adapts its timestep (1 minute to 1 day) to the orbital dynamics
+ - Several integrator steps may run per tick at high time acceleration; the last
+   one is cut short to the time left, so the asteroid never runs ahead of the clock
 
 ### Time State
 ```rust
@@ -85,8 +93,7 @@ $$F = G \frac{m_1 m_2}{r^2}$$
 
 ### Acceleration Calculation
 ```rust
-const G: f64 = 6.67430e-11;  // m³·kg⁻¹·s⁻²
-
+// Sources carry GM (m³/s²), pre-computed once, so G does not appear here.
 fn compute_acceleration(
     pos: DVec2,
     time: f64,
@@ -94,13 +101,13 @@ fn compute_acceleration(
 ) -> DVec2 {
     let mut acc = DVec2::ZERO;
 
-    for (body_pos, body_mass) in ephemeris.get_gravity_sources(time) {
+    for (body_pos, gm) in ephemeris.get_gravity_sources(time) {
         let delta = body_pos - pos;
         let r_squared = delta.length_squared();
         let r = r_squared.sqrt();
 
         if r > 1.0 {  // Avoid singularity at zero distance
-            let magnitude = G * body_mass / r_squared;
+            let magnitude = gm / r_squared;
             acc += delta.normalize() * magnitude;
         }
     }
@@ -128,7 +135,7 @@ This simplifies physics while keeping the simulation educationally accurate
 When the user adjusts the velocity handle, we must predict the future trajectory.
 
 ### Method
-Run the IAS15 integrator on a **cloned state** to compute future positions without affecting the live simulation.
+Run Velocity Verlet on a **cloned state** to compute future positions without affecting the live simulation. Prediction uses coarser steps than live physics (10 minutes to 2 days; 1 hour to 4 days while dragging). It is computed once, up to `max_steps`, then extended each update from a cached end state, within a per-frame step budget, toward a horizon `max_time` ahead of the clock. A collision or escape ends it; at very high time scales the clock can outpace the extension. Drags, impacts and other edits to an asteroid discard its cache.
 
 ### Critical Requirement
 Inside the prediction loop, you **cannot** use current planet positions. You must query `Ephemeris::get_position(body, t_future)` because planets move while the asteroid travels.
@@ -136,11 +143,11 @@ Inside the prediction loop, you **cannot** use current planet positions. You mus
 ### Parameters
 ```rust
 #[derive(Resource)]
-struct PredictionSettings {
-    max_steps: usize,      // Maximum prediction iterations (default: 1000)
-    max_time: f64,         // Maximum prediction horizon in seconds
-    min_dt: f64,           // Minimum timestep for prediction
-    update_interval: u32,  // Frames between prediction updates (when not dragging)
+pub struct PredictionSettings {
+    pub max_steps: usize,       // Steps in a from-scratch prediction (default: 200,000)
+    pub max_time: f64,          // Prediction horizon in seconds (default: 15 years)
+    pub update_interval: u32,   // Frames between updates when not dragging (default: 10)
+    pub point_interval: usize,  // Currently unused: point density follows the zoom level
 }
 ```
 
@@ -151,6 +158,9 @@ struct PredictionSettings {
  - **Horizon:** Predict until max_time reached, or collision detected, or stable orbit identified
 
 ### Algorithm
+Simplified sketch of a from-scratch prediction (the real code in
+`src/prediction.rs` also adapts the step, adds continuous thrust, records the
+dominant body per point and caches its end state for extension):
 ```rust
 fn predict_trajectory(
     initial_state: &BodyState,
@@ -158,7 +168,7 @@ fn predict_trajectory(
     ephemeris: &Ephemeris,
     settings: &PredictionSettings,
 ) -> TrajectoryPath {
-    let mut state = IAS15State::from_body_state(initial_state);
+    let mut state = IntegratorState::from_body_state(initial_state);
     let mut points = Vec::with_capacity(settings.max_steps);
     let mut t = start_time;
 
@@ -175,7 +185,7 @@ fn predict_trajectory(
             break;
         }
 
-        // Advance one IAS15 step
+        // Advance one Velocity Verlet step
         state.step(|pos, time| compute_acceleration(pos, time, ephemeris));
         t += state.dt_last_done;
     }

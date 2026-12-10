@@ -4,57 +4,16 @@
 //! Bevy's renderer backends disabled and no window, and checks what the user
 //! would see broken at a glance. Each test names the regression it guards.
 
-use bevy::audio::AudioPlugin;
-use bevy::log::LogPlugin;
+mod headless;
+
 use bevy::prelude::*;
-use bevy::render::RenderPlugin;
-use bevy::render::settings::WgpuSettings;
-use bevy::window::ExitCondition;
-use bevy::winit::WinitPlugin;
 use bevy_egui::PrimaryEguiContext;
 
 use deorbiting::asteroid::Asteroid;
 use deorbiting::camera::MainCamera;
 use deorbiting::scenarios::CurrentScenario;
 
-/// Frames to run: startup, then enough updates for messages sent at startup
-/// (scenario load) and deferred commands to be applied.
-const FRAMES: usize = 5;
-
-fn headless_app() -> App {
-    let mut app = App::new();
-    app.add_plugins(
-        DefaultPlugins
-            .build()
-            .set(RenderPlugin {
-                render_creation: WgpuSettings {
-                    backends: None,
-                    ..default()
-                }
-                .into(),
-                ..default()
-            })
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .disable::<WinitPlugin>()
-            .disable::<AudioPlugin>()
-            // Each test builds an app; only one can install the global logger.
-            .disable::<LogPlugin>(),
-    );
-    deorbiting::add_simulation(&mut app);
-    app
-}
-
-fn started_app() -> App {
-    let mut app = headless_app();
-    for _ in 0..FRAMES {
-        app.update();
-    }
-    app
-}
+use headless::{STARTUP_FRAMES, run_frames, started_app};
 
 /// Smoke test: plugins build, startup runs and a few frames pass without
 /// panicking (e.g. on conflicting system queries, which Bevy reports only at
@@ -62,9 +21,7 @@ fn started_app() -> App {
 #[test]
 fn app_runs_several_frames() {
     let mut app = started_app();
-    for _ in 0..FRAMES {
-        app.update();
-    }
+    run_frames(&mut app, STARTUP_FRAMES);
 }
 
 /// Regression (Bevy 0.20): spawning `AmbientLight` alone created a second,

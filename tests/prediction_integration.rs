@@ -63,56 +63,6 @@ fn test_prediction_stays_bound() {
 }
 
 #[test]
-fn test_crash_trajectory_detection() {
-    // Very low orbit that should crash into the Sun
-    let r = 0.01 * AU_TO_METERS; // Very close to Sun
-    let v = (GM_SUN / r).sqrt() * 0.1; // Much slower than circular orbit
-
-    let pos = DVec2::new(r, 0.0);
-    let vel = DVec2::new(0.0, v);
-
-    // This orbit will crash into the Sun
-    let initial_energy = common::orbital_energy(pos, vel);
-    let l = common::angular_momentum(pos, vel);
-
-    // Perihelion distance for this orbit
-    // From r_p = (h²/GM) / (1 + e), with h = L
-    let h_sq = l * l;
-    let a = -GM_SUN / (2.0 * initial_energy);
-    let e = (1.0 - h_sq / (a * GM_SUN)).sqrt();
-    let r_perihelion = a * (1.0 - e);
-
-    // If perihelion < crash distance, it will crash
-    if r_perihelion < CRASH_DISTANCE {
-        // This should crash
-        let duration = 10.0 * 365.25 * SECONDS_PER_DAY;
-        let dt = 3600.0;
-        let steps = (duration / dt) as usize;
-
-        let mut current_pos = pos;
-        let mut current_vel = vel;
-        let mut crashed = false;
-
-        for _ in 0..steps.min(1_000_000) {
-            let (new_pos, new_vel) = common::simulate_verlet(current_pos, current_vel, dt, 10);
-            current_pos = new_pos;
-            current_vel = new_vel;
-
-            if current_pos.length() < CRASH_DISTANCE {
-                crashed = true;
-                break;
-            }
-        }
-
-        // Note: This test may or may not crash depending on exact parameters
-        // The important thing is that the simulation detects it if it happens
-        if crashed {
-            assert!(current_pos.length() < CRASH_DISTANCE);
-        }
-    }
-}
-
-#[test]
 fn test_prediction_cache_continuation_concept() {
     // Test the concept: extending a prediction should match a fresh one
     let (pos, vel) = common::circular_orbit(1.0);

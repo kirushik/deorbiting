@@ -2,6 +2,8 @@
 
 A coding-focused, step-by-step checklist for implementing the orbital mechanics simulator. Each item is a discrete, testable task. Check off items as completed.
 
+> **This is a historical log.** Checked items record what was built at the time. Some were changed later (for example, the gravity tractor and the standalone `examples/test_*.rs` programs were removed, and panning moved to the middle mouse button); the README and `docs/UI.md` describe the current app. Removals are noted inline where an item names a file or feature.
+
 > **For AI Agents:** Before starting work, read the relevant Serena memories for context on _why_ decisions were made and _how_ to approach implementation. Use `list_memories` and `read_memory` tools.
 
 ---
@@ -296,7 +298,7 @@ A coding-focused, step-by-step checklist for implementing the orbital mechanics 
 - [x] Test energy conservation over 100 orbits (<1e-4 relative error)
 - [x] Test circular orbit stability (asteroid around Sun)
 - [x] Test Earth-like orbit period matches ~365 days (<1% error)
-- [x] Integration test example (`examples/test_asteroid_orbit.rs`)
+- [x] Integration test example (`examples/test_asteroid_orbit.rs`) — removed later: it tested its own copy of the physics, not the app
 
 **Phase 3 Acceptance:** ✓ Asteroid spawns, physics integration works, energy conserved (<1e-12 for elliptical, machine precision for circular), collision detection ready, all 44 tests pass.
 
@@ -360,7 +362,7 @@ A coding-focused, step-by-step checklist for implementing the orbital mechanics 
 - [x] Run prediction in separate system, not blocking render
 
 ### 4.6 Prediction Tests
-- [x] Integration test example (`examples/test_trajectory_prediction.rs`)
+- [x] Integration test example (`examples/test_trajectory_prediction.rs`) — removed later: it tested its own copy of the physics, not the app
 
 **Phase 4 Acceptance:** ✓ Trajectory line visible and accurate, velocity handle works, dragging updates prediction in real-time. All 55 tests pass.
 
@@ -563,6 +565,8 @@ Three distinct overlays with visual differentiation:
   - [x] Spacecraft mass gravitationally pulls asteroid
   - [x] Formula: `acceleration = G × spacecraft_mass / distance²`
   - [x] Example: 20,000 kg at 200m → ~0.033 N force
+  > Removed later (362f6bd, "Revisit the deflection methods"): too slow for
+  > gameplay timescales, redundant with the ion beam.
 - [x] **Laser Ablation** (`src/continuous/thrust.rs`):
   - [x] Vaporize asteroid surface, creating thrust
   - [x] Solar efficiency: `min(1.0, 1/distance_AU²)`
@@ -582,7 +586,7 @@ Three distinct overlays with visual differentiation:
   - [x] FuelDepleted (out of propellant)
   - [x] Complete (mission finished)
   - [x] Cancelled
-- [x] `ContinuousPayload` enum with IonBeam, GravityTractor, LaserAblation, SolarSail
+- [x] `ContinuousPayload` enum with IonBeam, GravityTractor, LaserAblation, SolarSail (GravityTractor removed later)
 - [x] `ThrustDirection` enum (Retrograde, Prograde, Radial, Custom)
 - [x] `LaunchContinuousDeflectorEvent` for spawning deflectors
 - [x] State transition system `update_deflector_states`
@@ -603,9 +607,9 @@ Three distinct overlays with visual differentiation:
 
 ### 6.5 UI - Launch Controls (`src/ui/interceptor_launch.rs`)
 
-- [x] Extended `PayloadType` enum with IonBeam, GravityTractor, LaserAblation, SolarSail
+- [x] Extended `PayloadType` enum with IonBeam, GravityTractor, LaserAblation, SolarSail (GravityTractor removed later)
 - [x] Ion Beam controls: thrust (mN), fuel mass (kg), Isp (s)
-- [x] Gravity Tractor controls: spacecraft mass (kg), mission duration (years)
+- [x] Gravity Tractor controls: spacecraft mass (kg), mission duration (years) (removed later)
 - [x] Laser Ablation controls: power (kW), mission duration (months)
 - [x] Solar Sail controls: sail area (m²), reflectivity (0-1), mission duration (years)
 - [x] Launch event handling for continuous methods
@@ -627,12 +631,12 @@ Three distinct overlays with visual differentiation:
 
 ### 6.8 Integration Tests
 
-- [x] `examples/test_ion_beam_deflection.rs`:
+- [x] `examples/test_ion_beam_deflection.rs` — removed later: it tested its own copy of the physics, not the app:
   - [x] Basic deflection effect verification
   - [x] Delta-v accumulation matches physics
   - [x] Fuel depletion behavior
   - [x] Trajectory deviation measurement
-- [x] `examples/test_gravity_tractor.rs`:
+- [x] `examples/test_gravity_tractor.rs` — removed later: it tested its own copy of the physics, not the app, along with the method:
   - [x] Gravitational attraction (inverse-square law)
   - [x] Reference case validation (20,000 kg at 200m)
   - [x] Long-duration deflection (years of operation)

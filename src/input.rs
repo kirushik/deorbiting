@@ -7,11 +7,12 @@ use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::EguiContexts;
+use bevy_egui::input::egui_wants_any_keyboard_input;
 
 use crate::asteroid::{Asteroid, ResetEvent};
 use crate::camera::{MAX_ZOOM, MIN_ZOOM, MainCamera, RENDER_SCALE, ZOOM_SPEED};
 use crate::physics::IntegratorStates;
-use crate::prediction::{PredictionState, mark_prediction_dirty};
+use crate::prediction::{PredictionState, mark_asteroid_changed};
 use bevy_egui::EguiPrimaryContextPass;
 
 use crate::render::SelectedBody;
@@ -40,8 +41,13 @@ impl Plugin for InputPlugin {
                 EguiPrimaryContextPass,
                 InputSystemSet::PositionDrag.after(InputSystemSet::VelocityDrag),
             )
-            // Keyboard shortcuts don't use egui - run in Update
-            .add_systems(Update, keyboard_shortcuts)
+            // Keyboard shortcuts don't use egui - run in Update. They pause
+            // while egui has keyboard focus, so typing a number into a field
+            // doesn't also change the simulation speed.
+            .add_systems(
+                Update,
+                keyboard_shortcuts.run_if(not(egui_wants_any_keyboard_input)),
+            )
             // Asteroid drag uses egui - run in EguiPrimaryContextPass
             .add_systems(
                 EguiPrimaryContextPass,
@@ -221,7 +227,7 @@ fn handle_asteroid_drag(
 
         // Real-time preview
         if (body_state.pos - old_pos).length() > 1e6 {
-            mark_prediction_dirty(&mut prediction_state);
+            mark_asteroid_changed(&mut prediction_state, entity);
         }
     }
 
@@ -231,7 +237,7 @@ fn handle_asteroid_drag(
     {
         if asteroids.contains(entity) {
             integrator_states.remove(entity);
-            mark_prediction_dirty(&mut prediction_state);
+            mark_asteroid_changed(&mut prediction_state, entity);
             info!("Asteroid repositioned, velocity preserved");
         }
         drag_state.dragging = None;

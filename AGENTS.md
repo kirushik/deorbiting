@@ -73,10 +73,10 @@ This project uses Rust's standard directory conventions:
 #### `tests/` - Integration Tests
 - **Purpose**: Verify that major features work correctly end-to-end
 - **Built in CI**: Yes (`cargo build --tests` and `cargo test`)
-- **Naming**: Descriptive names without `test_` prefix (e.g., `scenarios.rs`, `time_sync.rs`)
+- **Naming**: Descriptive names without `test_` prefix (e.g., `app_runtime.rs`, `physics_integration.rs`)
 - **When to add**: When you implement a new feature that needs verification
 - **Imports**: Must use `use deorbiting::*;` since tests are external to the crate
-- **Run individually**: `cargo test --test <name>` (e.g., `cargo test --test scenarios`)
+- **Run individually**: `cargo test --test <name>` (e.g., `cargo test --test app_runtime`)
 
 #### `examples/` - Developer Utilities
 - **Purpose**: Benchmarks, diagnostic tools, debug utilities, one-off analysis
@@ -112,7 +112,7 @@ The checklist and memories enable any agent (or the same agent in a new context)
 ## Code Style
 
  - Rust 2024 edition
- - Bevy 0.15 ECS architecture
+ - Bevy 0.20 ECS architecture (bevy_egui 0.43, egui 0.36)
  - Modular systems and components
  - Test-driven development for core physics and ephemeris calculations
  - Concise inline documentation

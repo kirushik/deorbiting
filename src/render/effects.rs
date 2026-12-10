@@ -26,9 +26,11 @@ pub enum ImpactEffectType {
 /// Component for animated impact effects.
 #[derive(Component)]
 pub struct ImpactEffect {
-    /// Simulation time when effect started.
+    /// Real (wall-clock) time when the effect started, in seconds since app
+    /// start. Effects run in real time: at 1x a simulated day passes per real
+    /// second, and they should still animate while paused.
     pub start_time: f64,
-    /// Duration of effect in simulation seconds.
+    /// Duration of effect in real seconds.
     pub duration: f64,
     /// World position (physics coordinates, meters).
     pub position: DVec2,
@@ -49,7 +51,7 @@ pub struct SpawnImpactEffectEvent {
 pub fn spawn_impact_effects(
     mut commands: Commands,
     mut events: MessageReader<SpawnImpactEffectEvent>,
-    sim_time: Res<crate::types::SimulationTime>,
+    time: Res<Time<Real>>,
 ) {
     for event in events.read() {
         let duration = match &event.effect_type {
@@ -59,7 +61,7 @@ pub fn spawn_impact_effects(
         };
 
         commands.spawn(ImpactEffect {
-            start_time: sim_time.current,
+            start_time: time.elapsed_secs_f64(),
             duration,
             position: event.position,
             effect_type: event.effect_type,
@@ -71,11 +73,11 @@ pub fn spawn_impact_effects(
 pub fn animate_impact_effects(
     mut commands: Commands,
     effects: Query<(Entity, &ImpactEffect)>,
-    sim_time: Res<crate::types::SimulationTime>,
+    time: Res<Time<Real>>,
     mut gizmos: Gizmos,
 ) {
     for (entity, effect) in effects.iter() {
-        let elapsed = sim_time.current - effect.start_time;
+        let elapsed = time.elapsed_secs_f64() - effect.start_time;
         let progress = (elapsed / effect.duration).clamp(0.0, 1.0) as f32;
 
         // Despawn when complete

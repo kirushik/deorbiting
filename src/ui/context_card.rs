@@ -15,6 +15,7 @@ use crate::continuous::{
 use crate::ephemeris::{CelestialBodyData, CelestialBodyId, Ephemeris, get_trivia};
 use crate::interceptor::LaunchInterceptorEvent;
 use crate::physics::IntegratorStates;
+use crate::prediction::{PredictionState, mark_asteroid_changed};
 use crate::render::{CelestialBody, SelectedBody};
 use crate::types::{AU_TO_METERS, BodyState, SECONDS_PER_DAY, SelectableBody, SimulationTime};
 
@@ -256,6 +257,7 @@ pub fn context_card_system(
     sim_time: Res<SimulationTime>,
     mut integrator_states: ResMut<IntegratorStates>,
     mut radial_menu_state: ResMut<RadialMenuState>,
+    mut prediction_state: ResMut<PredictionState>,
     mut launch_events: MessageWriter<LaunchInterceptorEvent>,
     mut continuous_launch_events: MessageWriter<LaunchContinuousDeflectorEvent>,
 ) {
@@ -344,6 +346,10 @@ pub fn context_card_system(
                         flight_time_days,
                     );
 
+                    if result.mass_changed {
+                        mark_asteroid_changed(&mut prediction_state, entity);
+                    }
+
                     if result.delete_clicked {
                         commands.entity(entity).despawn();
                         integrator_states.remove(entity);
@@ -374,6 +380,8 @@ pub fn context_card_system(
 /// Result from rendering asteroid card.
 struct AsteroidCardResult {
     delete_clicked: bool,
+    /// The mass was edited (predictions with thrust depend on it).
+    mass_changed: bool,
     /// Selected deflection method from inline strip (None if not clicked).
     selected_method: Option<DeflectionMethod>,
 }
@@ -478,6 +486,7 @@ fn render_asteroid_card(
 
     let mut result = AsteroidCardResult {
         delete_clicked: false,
+        mass_changed: false,
         selected_method: None,
     };
 
@@ -555,6 +564,7 @@ fn render_asteroid_card(
                 // Update mass if changed
                 if mantissa_changed || exponent_changed {
                     body_state.mass = (mantissa_f32 as f64) * 10_f64.powf(exponent_i32 as f64);
+                    result.mass_changed = true;
                 }
             });
 
