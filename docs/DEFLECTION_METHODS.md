@@ -121,7 +121,7 @@ Where:
 | Specific impulse | 3500 s |
 | Hover distance | 200 m |
 
-**Effectiveness:** ~2.7 m/s delta-v over mission duration against a 300m asteroid
+**Effectiveness:** ~2.3 m/s delta-v over the mission against a 300m asteroid (3×10¹⁰ kg)
 
 **Visualization:** Cyan exhaust cone with 7 flickering lines and particle effects
 
@@ -195,7 +195,7 @@ Where:
 | Default duration | 2 years |
 | Reflectivity | 0.9 |
 
-**Effectiveness:** ~34 m/s delta-v over mission duration against a 300m asteroid
+**Effectiveness:** ~17 m/s delta-v over the mission against a 300m asteroid (3×10¹⁰ kg) kept at 1 AU
 
 **Visualization:** Diamond shape perpendicular to sun direction, with incoming and reflected solar ray lines
 

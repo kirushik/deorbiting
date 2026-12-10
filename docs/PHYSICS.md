@@ -135,7 +135,7 @@ This simplifies physics while keeping the simulation educationally accurate
 When the user adjusts the velocity handle, we must predict the future trajectory.
 
 ### Method
-Run Velocity Verlet on a **cloned state** to compute future positions without affecting the live simulation. Prediction uses coarser steps than live physics (10 minutes to 2 days). It is computed once, then extended a little each update from a cached end state, so the forecast stays `max_time` ahead of the clock; drags, impacts and other edits to an asteroid discard its cache.
+Run Velocity Verlet on a **cloned state** to compute future positions without affecting the live simulation. Prediction uses coarser steps than live physics (10 minutes to 2 days; 1 hour to 4 days while dragging). It is computed once, up to `max_steps`, then extended each update from a cached end state, within a per-frame step budget, toward a horizon `max_time` ahead of the clock. A collision or escape ends it; at very high time scales the clock can outpace the extension. Drags, impacts and other edits to an asteroid discard its cache.
 
 ### Critical Requirement
 Inside the prediction loop, you **cannot** use current planet positions. You must query `Ephemeris::get_position(body, t_future)` because planets move while the asteroid travels.
@@ -147,7 +147,7 @@ pub struct PredictionSettings {
     pub max_steps: usize,       // Steps in a from-scratch prediction (default: 200,000)
     pub max_time: f64,          // Prediction horizon in seconds (default: 15 years)
     pub update_interval: u32,   // Frames between updates when not dragging (default: 10)
-    pub point_interval: usize,  // Store every Nth step as a point (default: 20)
+    pub point_interval: usize,  // Currently unused: point density follows the zoom level
 }
 ```
 
