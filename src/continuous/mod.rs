@@ -101,6 +101,19 @@ impl ContinuousDeflector {
         matches!(self.state, ContinuousDeflectorState::Operating { .. })
     }
 
+    /// Whether this deflector pushes its asteroid at simulation time `t`,
+    /// assuming the mission runs as planned: from arrival until its fuel or
+    /// mission time runs out. Predictions integrate into the future with a
+    /// snapshot of the deflector, so they can't rely on its current state.
+    pub fn pushes_at(&self, t: f64) -> bool {
+        let start = match self.state {
+            ContinuousDeflectorState::EnRoute { arrival_time } => arrival_time,
+            ContinuousDeflectorState::Operating { started_at, .. } => started_at,
+            _ => return false,
+        };
+        t >= start && t < start + self.payload.operating_duration()
+    }
+
     /// Check if this deflector's mission is complete (for any reason).
     pub fn is_finished(&self) -> bool {
         matches!(
@@ -374,7 +387,7 @@ pub fn compute_continuous_thrust(
     asteroid_pos: DVec2,
     asteroid_vel: DVec2,
     asteroid_mass: f64,
-    _sim_time: f64,
+    sim_time: f64,
     deflectors: &[(Entity, &ContinuousDeflector)],
 ) -> DVec2 {
     let mut total_acc = DVec2::ZERO;
@@ -385,8 +398,8 @@ pub fn compute_continuous_thrust(
             continue;
         }
 
-        // Only operating deflectors apply thrust
-        if !deflector.is_operating() {
+        // Only deflectors on station, with fuel or mission time left, push
+        if !deflector.pushes_at(sim_time) {
             continue;
         }
 
@@ -486,6 +499,89 @@ pub fn update_deflector_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: f64 = 86_400.0;
+
+    fn deflector(payload: ContinuousPayload, state: ContinuousDeflectorState) -> ContinuousDeflector {
+        ContinuousDeflector {
+            target: Entity::PLACEHOLDER,
+            payload,
+            launch_time: 0.0,
+            launch_position: DVec2::ZERO,
+            arrival_position: DVec2::ZERO,
+            transfer_arc: Vec::new(),
+            departure_velocity: DVec2::ZERO,
+            state,
+        }
+    }
+
+    fn operating_since(t: f64) -> ContinuousDeflectorState {
+        ContinuousDeflectorState::Operating {
+            started_at: t,
+            fuel_consumed: 0.0,
+            accumulated_delta_v: 0.0,
+        }
+    }
+
+    /// Thrust on an asteroid 1 AU out, at time `t`, as predictions see it.
+    fn thrust_at(d: &ContinuousDeflector, t: f64) -> f64 {
+        let pos = DVec2::new(AU_TO_METERS, 0.0);
+        let vel = DVec2::new(0.0, 30_000.0);
+        compute_continuous_thrust(Entity::PLACEHOLDER, pos, vel, 1e10, t, &[(Entity::PLACEHOLDER, d)])
+            .length()
+    }
+
+    /// Regression: predictions applied an operating deflector's thrust for
+    /// the whole prediction span, ignoring its mission duration.
+    #[test]
+    fn duration_missions_stop_pushing_when_they_end() {
+        for payload in [
+            ContinuousPayload::laser_ablation_default(),
+            ContinuousPayload::solar_sail_default(),
+        ] {
+            let d = deflector(payload, operating_since(0.0));
+            let end = d.payload.operating_duration();
+            assert!(end.is_finite() && end > 0.0);
+            assert!(thrust_at(&d, 0.5 * end) > 0.0, "{} should push mid-mission", d.payload.name());
+            assert_eq!(thrust_at(&d, end + DAY), 0.0, "{} should stop after its mission", d.payload.name());
+        }
+    }
+
+    /// Regression: as above, for an ion beam running out of fuel.
+    #[test]
+    fn ion_beam_stops_pushing_when_fuel_runs_out() {
+        let d = deflector(ContinuousPayload::ion_beam_default(), operating_since(10.0 * DAY));
+        let ContinuousPayload::IonBeam { thrust_n, fuel_mass_kg, specific_impulse, .. } = d.payload
+        else {
+            unreachable!()
+        };
+        let burn = fuel_mass_kg / ion_fuel_consumption_rate(thrust_n, specific_impulse);
+        assert!(thrust_at(&d, 10.0 * DAY + 0.5 * burn) > 0.0);
+        assert_eq!(thrust_at(&d, 10.0 * DAY + burn + DAY), 0.0);
+    }
+
+    /// Regression: predictions ignored deflectors still en route, so the
+    /// forecast never showed the push they would give once they arrived.
+    #[test]
+    fn en_route_deflectors_push_from_arrival() {
+        let arrival = 100.0 * DAY;
+        let d = deflector(
+            ContinuousPayload::laser_ablation_default(),
+            ContinuousDeflectorState::EnRoute { arrival_time: arrival },
+        );
+        assert_eq!(thrust_at(&d, arrival - DAY), 0.0);
+        assert!(thrust_at(&d, arrival + DAY) > 0.0);
+        assert_eq!(thrust_at(&d, arrival + d.payload.operating_duration() + DAY), 0.0);
+    }
+
+    #[test]
+    fn finished_deflectors_never_push() {
+        let done = ContinuousDeflectorState::Complete { ended_at: 0.0, total_delta_v: 0.0 };
+        let d = deflector(ContinuousPayload::laser_ablation_default(), done);
+        assert_eq!(thrust_at(&d, DAY), 0.0);
+        let d = deflector(ContinuousPayload::laser_ablation_default(), ContinuousDeflectorState::Cancelled);
+        assert_eq!(thrust_at(&d, DAY), 0.0);
+    }
 
     #[test]
     fn test_deflector_state_default() {
@@ -603,7 +699,7 @@ mod tests {
 
         let deflectors: Vec<(Entity, &ContinuousDeflector)> =
             vec![(Entity::PLACEHOLDER, &deflector)];
-        let acc = compute_continuous_thrust(target, pos, vel, mass, 0.0, &deflectors);
+        let acc = compute_continuous_thrust(target, pos, vel, mass, 100.0, &deflectors);
 
         // Acceleration should be opposite to velocity (retrograde)
         assert!(acc.x.abs() < 1e-20);
