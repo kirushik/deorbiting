@@ -171,6 +171,8 @@ fn setup_camera(mut commands: Commands) {
         }),
         Transform::from_xyz(0.0, 0.0, 1000.0).looking_at(Vec3::ZERO, Vec3::Y),
         MainCamera,
+        // The egui UI renders on this camera (auto-attachment is off in lib.rs).
+        bevy_egui::PrimaryEguiContext,
     ));
 }
 
