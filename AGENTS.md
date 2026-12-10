@@ -73,10 +73,10 @@ This project uses Rust's standard directory conventions:
 #### `tests/` - Integration Tests
 - **Purpose**: Verify that major features work correctly end-to-end
 - **Built in CI**: Yes (`cargo build --tests` and `cargo test`)
-- **Naming**: Descriptive names without `test_` prefix (e.g., `scenarios.rs`, `time_sync.rs`)
+- **Naming**: Descriptive names without `test_` prefix (e.g., `app_runtime.rs`, `physics_integration.rs`)
 - **When to add**: When you implement a new feature that needs verification
 - **Imports**: Must use `use deorbiting::*;` since tests are external to the crate
-- **Run individually**: `cargo test --test <name>` (e.g., `cargo test --test scenarios`)
+- **Run individually**: `cargo test --test <name>` (e.g., `cargo test --test app_runtime`)
 
 #### `examples/` - Developer Utilities
 - **Purpose**: Benchmarks, diagnostic tools, debug utilities, one-off analysis

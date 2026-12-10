@@ -2,6 +2,8 @@
 //!
 //! Simulates deflection of a 1×10⁹ kg asteroid on collision course with Earth.
 //! Tests: DART-style kinetic, heavy kinetic, nuclear standoff, nuclear split.
+//!
+//! Run with: cargo run --release --example analyze_challenge_countermeasures
 
 use bevy::math::DVec2;
 use deorbiting::ephemeris::{COLLISION_MULTIPLIER, CelestialBodyId, Ephemeris};

@@ -222,7 +222,7 @@ Continuous methods support configurable thrust directions:
 
 ## Combined Effectiveness
 
-The test example `examples/test_continuous_deflection.rs` validates combined effectiveness:
+Combined effectiveness, as computed when the methods were tuned (the standalone check that produced this table was removed: it reimplemented the formulas instead of calling the app's code):
 
 | Method | Delta-v (300m asteroid) |
 |--------|------------------------|
@@ -263,4 +263,3 @@ Typical flight times:
 | `src/continuous/mod.rs` | Continuous deflector component and state machine |
 | `src/render/deflectors.rs` | Visualization for all continuous methods |
 | `src/lambert.rs` | Lambert solver for transfer orbits |
-| `examples/test_continuous_deflection.rs` | Validation of combined effectiveness |
