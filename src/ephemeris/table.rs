@@ -7,6 +7,8 @@ use wide::f64x4;
 /// Binary ephemeris table file format constants.
 const MAGIC: &[u8; 8] = b"DEOEPH1\0";
 const VERSION: u32 = 1;
+/// Bytes per sample: x, y, vx, vy as f64.
+const SAMPLE_BYTES: usize = 4 * 8;
 
 #[derive(Clone, Debug)]
 pub struct EphemerisTable {
@@ -36,8 +38,11 @@ pub enum EphemerisTableError {
     #[error("ephemeris table body id mismatch (expected {expected}, got {got})")]
     BodyIdMismatch { expected: u32, got: u32 },
 
-    #[error("invalid ephemeris table (empty samples)")]
-    Empty,
+    #[error("invalid ephemeris table: {0} samples, interpolation needs at least 2")]
+    TooFewSamples(usize),
+
+    #[error("ephemeris table header claims {claimed} samples, but the file holds {present}")]
+    Truncated { claimed: usize, present: usize },
 
     #[error("invalid step size: {0} (must be positive)")]
     InvalidStepSize(f64),
@@ -148,8 +153,16 @@ impl EphemerisTable {
             return Err(EphemerisTableError::InvalidStepSize(step_seconds));
         }
 
-        if count == 0 {
-            return Err(EphemerisTableError::Empty);
+        if count < 2 {
+            return Err(EphemerisTableError::TooFewSamples(count));
+        }
+        // Check before allocating: a corrupt count must not request gigabytes.
+        let present = r.remaining() / SAMPLE_BYTES;
+        if count > present {
+            return Err(EphemerisTableError::Truncated {
+                claimed: count,
+                present,
+            });
         }
 
         let mut samples = Vec::with_capacity(count);
@@ -261,10 +274,16 @@ impl<'a> Cursor<'a> {
         Self { bytes, offset: 0 }
     }
 
+    fn remaining(&self) -> usize {
+        self.bytes.len() - self.offset
+    }
+
     fn read_exact(&mut self, out: &mut [u8]) -> IoResult<()> {
-        let end = self.offset + out.len();
-        out.copy_from_slice(&self.bytes[self.offset..end]);
-        self.offset = end;
+        let Some(src) = self.bytes.get(self.offset..self.offset + out.len()) else {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        };
+        out.copy_from_slice(src);
+        self.offset += out.len();
         Ok(())
     }
 
@@ -278,5 +297,63 @@ impl<'a> Cursor<'a> {
         let mut b = [0u8; 8];
         self.read_exact(&mut b)?;
         Ok(f64::from_le_bytes(b))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A well-formed table file: header, then `samples` states.
+    fn table_bytes(count: u32, samples: usize) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(MAGIC);
+        b.extend_from_slice(&VERSION.to_le_bytes());
+        b.extend_from_slice(&3u32.to_le_bytes()); // body id
+        b.extend_from_slice(&86_400.0f64.to_le_bytes()); // step
+        b.extend_from_slice(&0.0f64.to_le_bytes()); // start
+        b.extend_from_slice(&count.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes()); // reserved
+        for i in 0..samples {
+            for v in [i as f64 * 1e9, 0.0, 1e4, 0.0] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn well_formed_table_loads_and_samples() {
+        let table = EphemerisTable::from_bytes(&table_bytes(2, 2)).unwrap();
+        let mid = table.sample_position(43_200.0).unwrap();
+        assert!(mid.x > 0.0 && mid.x < 1e9, "{mid:?}");
+    }
+
+    /// Regression: the reader sliced without a bounds check, so a short file
+    /// panicked instead of returning an error.
+    #[test]
+    fn every_truncation_is_an_error_not_a_panic() {
+        let full = table_bytes(2, 2);
+        for len in 0..full.len() {
+            assert!(
+                EphemerisTable::from_bytes(&full[..len]).is_err(),
+                "{len} of {} bytes should be rejected",
+                full.len()
+            );
+        }
+    }
+
+    /// Regression: one sample loaded, then sampling computed `len - 2` and
+    /// underflowed. Interpolation needs two.
+    #[test]
+    fn single_sample_table_is_rejected() {
+        assert!(EphemerisTable::from_bytes(&table_bytes(1, 1)).is_err());
+    }
+
+    /// Regression: the sample count was trusted for `Vec::with_capacity`, so a
+    /// corrupt header could request gigabytes before any read failed.
+    #[test]
+    fn sample_count_beyond_the_data_is_rejected() {
+        assert!(EphemerisTable::from_bytes(&table_bytes(u32::MAX, 2)).is_err());
     }
 }
