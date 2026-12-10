@@ -4,7 +4,7 @@
 
 use bevy::{
     camera::ScalingMode,
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine},
     prelude::*,
     window::PrimaryWindow,
 };
@@ -174,9 +174,18 @@ fn setup_camera(mut commands: Commands) {
     ));
 }
 
+/// Orthographic scale after scrolling `lines` (positive = scroll up = zoom in).
+///
+/// Exponential, so every line zooms by the same ratio and no input, however
+/// large, can drive the scale to zero or below; clamped to the zoom limits.
+pub fn zoomed_scale(scale: f32, lines: f32) -> f32 {
+    (scale * (-lines * ZOOM_SPEED).exp()).clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
 /// Handle mouse scroll wheel for zoom.
 fn camera_zoom(
     mouse_scroll: Res<AccumulatedMouseScroll>,
+    pixels_per_line: Res<MouseScrollPixelsPerLine>,
     mut camera_query: Query<&mut Projection, With<MainCamera>>,
     mut camera_state: ResMut<CameraState>,
     mut contexts: bevy_egui::EguiContexts,
@@ -201,9 +210,10 @@ fn camera_zoom(
         return;
     };
 
-    // Logarithmic zoom: multiply scale by factor based on scroll direction
-    let zoom_factor = 1.0 - mouse_scroll.delta.y * ZOOM_SPEED;
-    ortho.scale = (ortho.scale * zoom_factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    // Wheels and touchpads report lines or pixels depending on device and
+    // compositor (hi-res wheels on Wayland send pixels); normalise to lines.
+    let lines = mouse_scroll.to_lines(&pixels_per_line).delta.y;
+    ortho.scale = zoomed_scale(ortho.scale, lines);
     camera_state.zoom = ortho.scale;
 }
 
