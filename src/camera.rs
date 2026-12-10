@@ -121,6 +121,7 @@ impl Plugin for CameraPlugin {
             .init_resource::<ClickTracker>()
             .init_resource::<Messages<FocusOnEntityEvent>>()
             .add_systems(Startup, setup_camera)
+            .add_systems(First, sync_camera_state)
             // Camera zoom and pan use egui - run in EguiPrimaryContextPass
             .add_systems(EguiPrimaryContextPass, (camera_zoom, camera_pan))
             // These don't use egui - run in Update
@@ -189,7 +190,6 @@ fn camera_zoom(
     mouse_scroll: Res<AccumulatedMouseScroll>,
     pixels_per_line: Res<MouseScrollPixelsPerLine>,
     mut camera_query: Query<&mut Projection, With<MainCamera>>,
-    mut camera_state: ResMut<CameraState>,
     mut contexts: bevy_egui::EguiContexts,
 ) {
     // Skip if no scroll input
@@ -216,7 +216,22 @@ fn camera_zoom(
     // compositor (hi-res wheels on Wayland send pixels); normalise to lines.
     let lines = mouse_scroll.to_lines(&pixels_per_line).delta.y;
     ortho.scale = zoomed_scale(ortho.scale, lines);
-    camera_state.zoom = ortho.scale;
+}
+
+/// Copy the camera's zoom into `CameraState` at the start of every frame.
+///
+/// Several systems change the projection (mouse wheel, keyboard, scenario
+/// loads); reading it back in one place keeps `CameraState::zoom`, which
+/// body sizing and prediction read, from going stale.
+fn sync_camera_state(
+    camera_query: Query<&Projection, With<MainCamera>>,
+    mut camera_state: ResMut<CameraState>,
+) {
+    if let Ok(Projection::Orthographic(ortho)) = camera_query.single()
+        && camera_state.zoom != ortho.scale
+    {
+        camera_state.zoom = ortho.scale;
+    }
 }
 
 /// Handle mouse drag for panning (middle mouse button only).

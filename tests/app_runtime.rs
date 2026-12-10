@@ -9,6 +9,7 @@ use bevy::math::DVec2;
 use bevy::prelude::*;
 
 use deorbiting::asteroid::Asteroid;
+use deorbiting::camera::{CameraState, MainCamera};
 use deorbiting::render::{ImpactEffect, ImpactEffectType, SpawnImpactEffectEvent};
 use deorbiting::prediction::{PredictionSettings, PredictionState};
 use deorbiting::types::{BodyState, SimulationTime};
@@ -123,4 +124,33 @@ fn impact_effects_last_their_duration_in_real_time() {
         run_frames(&mut app, frames_for(2.0));
         assert_eq!(effect_count(&mut app), 0, "paused={paused}: should be gone after 2.5 s");
     }
+}
+
+fn camera_scale(app: &mut App) -> f32 {
+    let world = app.world_mut();
+    let mut q = world.query_filtered::<&Projection, With<MainCamera>>();
+    match q.single(world).expect("one main camera") {
+        Projection::Orthographic(ortho) => ortho.scale,
+        other => panic!("main camera should be orthographic, got {other:?}"),
+    }
+}
+
+/// Regression: only mouse-wheel zoom updated `CameraState::zoom`, which body
+/// sizes and prediction decimation read. Keyboard zoom and scenario loads
+/// changed the camera alone, leaving bodies sized for the old zoom.
+#[test]
+fn keyboard_zoom_updates_camera_state() {
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    let before = camera_scale(&mut app);
+
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Minus);
+    run_frames(&mut app, 10);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::Minus);
+    run_frames(&mut app, 2);
+
+    let scale = camera_scale(&mut app);
+    assert!(scale > before * 1.1, "holding '-' should zoom out: {before} -> {scale}");
+    let zoom = app.world().resource::<CameraState>().zoom;
+    assert_eq!(zoom, scale, "CameraState::zoom should follow the camera");
 }
