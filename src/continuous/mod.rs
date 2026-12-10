@@ -673,6 +673,20 @@ mod tests {
         assert_eq!(payload.operating_duration(), 0.0);
     }
 
+    /// A misconfigured ion beam (no thrust, or no valid specific impulse)
+    /// burns no fuel; it must not become a free, never-ending push.
+    #[test]
+    fn ion_beam_without_a_burn_rate_has_no_operating_time() {
+        for (thrust, isp) in [(0.0, 3500.0), (50_000.0, 0.0), (50_000.0, -1.0)] {
+            let mut payload = ContinuousPayload::ion_beam_default();
+            if let ContinuousPayload::IonBeam { thrust_n, specific_impulse, .. } = &mut payload {
+                *thrust_n = thrust;
+                *specific_impulse = isp;
+            }
+            assert_eq!(payload.operating_duration(), 0.0, "thrust {thrust}, Isp {isp}");
+        }
+    }
+
     #[test]
     fn progress_before_arrival_changes_nothing() {
         let state = ContinuousDeflectorState::EnRoute { arrival_time: 100.0 * DAY };
