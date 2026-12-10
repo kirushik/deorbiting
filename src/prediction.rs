@@ -403,10 +403,9 @@ fn find_dominant_body_from_sources(
 
 /// Compute trajectory prediction for ALL asteroids.
 ///
-/// Uses Velocity Verlet integrator for all trajectory visualization.
-/// This provides consistent, fast results suitable for interactive use.
-/// The actual simulation uses IAS15 for high accuracy, but the displayed
-/// trajectory preview uses Verlet which is accurate enough for visualization.
+/// Uses Velocity Verlet, like the live simulation, with coarser steps (see
+/// `PredictionConfig`): fast enough for interactive use and accurate enough
+/// for visualization.
 ///
 /// # Incremental Extension
 /// When not dragging, uses TrajectoryCache to extend trajectories incrementally.

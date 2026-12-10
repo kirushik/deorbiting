@@ -118,10 +118,10 @@ Where:
 |-----------|-------|
 | Default thrust | 50 kN |
 | Default fuel mass | 2,000,000 kg |
-| Specific impulse | 3000 s |
+| Specific impulse | 3500 s |
 | Hover distance | 200 m |
 
-**Effectiveness:** ~2.3 m/s delta-v over mission duration against a 300m asteroid
+**Effectiveness:** ~2.7 m/s delta-v over mission duration against a 300m asteroid
 
 **Visualization:** Cyan exhaust cone with 7 flickering lines and particle effects
 
@@ -192,10 +192,10 @@ Where:
 | Parameter | Value |
 |-----------|-------|
 | Default sail area | 10 km² |
-| Default duration | 1 year |
+| Default duration | 2 years |
 | Reflectivity | 0.9 |
 
-**Effectiveness:** ~17 m/s delta-v over mission duration against a 300m asteroid
+**Effectiveness:** ~34 m/s delta-v over mission duration against a 300m asteroid
 
 **Visualization:** Diamond shape perpendicular to sun direction, with incoming and reflected solar ray lines
 

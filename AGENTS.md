@@ -112,7 +112,7 @@ The checklist and memories enable any agent (or the same agent in a new context)
 ## Code Style
 
  - Rust 2024 edition
- - Bevy 0.15 ECS architecture
+ - Bevy 0.20 ECS architecture (bevy_egui 0.43, egui 0.36)
  - Modular systems and components
  - Test-driven development for core physics and ephemeris calculations
  - Concise inline documentation
