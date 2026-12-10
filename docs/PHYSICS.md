@@ -1,8 +1,15 @@
 # Physics Specification
 
-## 1. The Integrator: IAS15
+## 1. The Integrator
 
-We use **IAS15** (Integrator with Adaptive Step-size, 15th order), a Gauss-Radau quadrature-based integrator designed for gravitational dynamics.
+> **Status:** the code uses **Velocity Verlet** (2nd order, symplectic) with an
+> adaptive timestep (`src/physics/integrator.rs`). IAS15, described below, is
+> the planned upgrade; the integrator types keep their `IAS15State` /
+> `IAS15Config` names in anticipation. Everything in this section about
+> Gauss-Radau, 15th order and machine precision describes that target, not
+> the current code.
+
+The target is **IAS15** (Integrator with Adaptive Step-size, 15th order), a Gauss-Radau quadrature-based integrator designed for gravitational dynamics.
 
 ### Why IAS15?
  - **Adaptive timestep** with automatic error control - no manual tuning needed

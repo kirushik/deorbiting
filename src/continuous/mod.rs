@@ -7,8 +7,8 @@
 //! # Methods
 //!
 //! - **Ion Beam Shepherd**: Direct momentum transfer from ion exhaust
-//! - **Gravity Tractor**: Gravitational pull from hovering spacecraft
 //! - **Laser Ablation**: Thrust from vaporized surface material
+//! - **Solar Sail**: Radiation pressure on a sail attached to the asteroid
 
 pub mod payload;
 pub mod thrust;

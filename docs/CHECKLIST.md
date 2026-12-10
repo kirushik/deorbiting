@@ -563,6 +563,8 @@ Three distinct overlays with visual differentiation:
   - [x] Spacecraft mass gravitationally pulls asteroid
   - [x] Formula: `acceleration = G × spacecraft_mass / distance²`
   - [x] Example: 20,000 kg at 200m → ~0.033 N force
+  > Removed later (362f6bd, "Revisit the deflection methods"): too slow for
+  > gameplay timescales, redundant with the ion beam.
 - [x] **Laser Ablation** (`src/continuous/thrust.rs`):
   - [x] Vaporize asteroid surface, creating thrust
   - [x] Solar efficiency: `min(1.0, 1/distance_AU²)`

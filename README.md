@@ -7,7 +7,7 @@ An orbital mechanics simulator for exploring asteroid deflection scenarios. Pan 
 - Real-time 2D solar system simulation with accurate orbital mechanics
 - Interactive trajectory editing: drag velocity vectors to see orbit changes instantly
 - Six scenarios: from Earth collision courses to Jupiter gravity assists
-- Deflection methods: kinetic impactors, nuclear standoff, ion beams, gravity tractors, laser ablation, solar sails
+- Deflection methods: kinetic impactors, nuclear standoff and split, ion beams, laser ablation, solar sails
 
 Physics uses the Velocity Verlet integrator with gravity from the Sun and all 8 planets. Asteroid trajectories update in real time as you adjust parameters.
 
@@ -61,14 +61,15 @@ Output in `target/dist/`. Binary is ~18MB larger but fully self-contained.
 
 | Action | Input |
 |--------|-------|
-| Pan | Left-click drag or middle-click drag |
+| Pan | Middle-click drag |
 | Zoom | Scroll wheel |
 | Select body | Left-click |
+| Select asteroids in an area | Left-click drag on empty space |
 | Edit velocity | Drag the cyan arrow on selected asteroid |
 | Focus on point | Double-click |
 | Play/Pause | Space |
 | Time scale | 1-4 keys |
-| Scenario menu | Escape or M |
+| Scenario menu | Escape |
 | Reset scenario | R |
 
 ## Scenarios
@@ -89,7 +90,6 @@ Output in `target/dist/`. Binary is ~18MB larger but fully self-contained.
 
 **Continuous** (spacecraft operates over months):
 - Ion beam shepherd — Ion exhaust pushes asteroid
-- Gravity tractor — Gravitational pull from nearby spacecraft
 - Laser ablation — Surface vaporization from focused light
 - Solar sail — Radiation pressure deflection
 
