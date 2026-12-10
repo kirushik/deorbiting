@@ -61,7 +61,7 @@ impl BoxSelectionState {
 ///
 /// Returns a vector of (entity, distance_to_center) pairs, sorted closest first.
 /// Filters out asteroids with NaN positions.
-fn find_asteroids_in_region<'a>(
+pub fn find_asteroids_in_region<'a>(
     asteroids: impl Iterator<Item = (Entity, &'a Transform)>,
     world_min: Vec2,
     world_max: Vec2,
