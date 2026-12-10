@@ -165,14 +165,41 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download all artifacts
+      # Only the final binaries: the per-arch macOS builds (both named plain
+      # `deorbiting`) are intermediates for the universal binary. Downloading
+      # every artifact uploaded one of them to v0.3.0 by mistake.
+      - name: Download Linux binary
         uses: actions/download-artifact@v4
         with:
+          name: linux-x86_64
           path: artifacts
-          merge-multiple: true
 
-      - name: List artifacts
-        run: ls -la artifacts/
+      - name: Download Windows binary
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x86_64
+          path: artifacts
+
+      - name: Download macOS universal binary
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-universal
+          path: artifacts
+
+      - name: Check artifacts
+        run: |
+          ls -la artifacts/
+          TAG=${GITHUB_REF#refs/tags/}
+          expected=$(printf '%s\n' \
+            "${BINARY_NAME}_${TAG}_linux_x86_64" \
+            "${BINARY_NAME}_${TAG}_macos_universal" \
+            "${BINARY_NAME}_${TAG}_windows_x86_64.exe" | sort)
+          actual=$(find artifacts -mindepth 1 -printf '%f\n' | sort)
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::release files differ from the three platform binaries:"
+            echo "$actual"
+            exit 1
+          fi
 
       - name: Create draft release
         uses: svenstaro/upload-release-action@v2
