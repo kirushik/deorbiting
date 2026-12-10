@@ -12,8 +12,11 @@ use deorbiting::asteroid::Asteroid;
 use deorbiting::camera::{CameraState, MainCamera};
 use deorbiting::render::{ImpactEffect, ImpactEffectType, SpawnImpactEffectEvent};
 use deorbiting::interceptor::{DeflectionPayload, Interceptor, InterceptorState};
-use deorbiting::prediction::{PredictionSettings, PredictionState, TrajectoryPath};
-use deorbiting::types::{BodyState, SimulationTime};
+use deorbiting::ephemeris::CelestialBodyId;
+use deorbiting::prediction::{
+    PredictionSettings, PredictionState, TrajectoryPath, mark_asteroid_changed,
+};
+use deorbiting::types::{AU_TO_METERS, BodyState, SimulationTime};
 
 use headless::{run_frames, started_app};
 
@@ -226,4 +229,26 @@ fn prediction_follows_the_asteroid_after_an_impact() {
         "the prediction should start along the new velocity: it is {off_new:.0} m/s \
          from it and {off_old:.0} m/s from the pre-impact velocity"
     );
+}
+
+/// Replaces a test that could not fail (it asserted only `if crashed`) and
+/// exercised a test-only integrator instead of the app's prediction.
+#[test]
+fn prediction_detects_a_plunge_into_the_sun() {
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    let target = asteroid_entity(&mut app);
+    {
+        let mut e = app.world_mut().entity_mut(target);
+        let mut s = e.get_mut::<BodyState>().unwrap();
+        // 0.3 AU out, almost no sideways speed: falls into the Sun in ~11 days.
+        s.pos = DVec2::new(0.3 * AU_TO_METERS, 0.0);
+        s.vel = DVec2::new(0.0, 1_000.0);
+    }
+    mark_asteroid_changed(&mut app.world_mut().resource_mut::<PredictionState>(), target);
+    run_frames(&mut app, 30);
+
+    let path = trajectory(&mut app);
+    assert!(path.ends_in_collision, "the prediction should end in a collision");
+    assert_eq!(path.collision_target, Some(CelestialBodyId::Sun));
 }
