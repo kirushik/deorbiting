@@ -38,6 +38,7 @@ impl Plugin for PredictionPlugin {
                 Update,
                 (
                     track_selection_changes,
+                    count_prediction_frames,
                     predict_trajectory.run_if(should_run_prediction),
                     draw_trajectory,
                 )
@@ -111,6 +112,13 @@ pub struct PredictionState {
     last_selected: Option<Entity>,
     /// Last simulation time when prediction was calculated.
     last_sim_time: f64,
+}
+
+impl PredictionState {
+    /// Simulation time at which predictions were last recalculated.
+    pub fn last_update_sim_time(&self) -> f64 {
+        self.last_sim_time
+    }
 }
 
 /// Integrator state that can be continued from where we left off.
@@ -330,6 +338,15 @@ fn track_selection_changes(
     // simulation time - the frame-based update interval handles that smoothly.
 }
 
+/// Advance the frame counter behind periodic prediction updates.
+///
+/// Runs every frame, before `should_run_prediction`: counting inside the
+/// gated system itself meant the counter stopped once it reset, so periodic
+/// updates never resumed.
+fn count_prediction_frames(mut state: ResMut<PredictionState>) {
+    state.frame_counter = state.frame_counter.saturating_add(1);
+}
+
 /// Run condition: should we run prediction this frame?
 fn should_run_prediction(state: Res<PredictionState>, settings: Res<PredictionSettings>) -> bool {
     state.needs_update || state.frame_counter >= settings.update_interval
@@ -407,9 +424,6 @@ fn predict_trajectory(
     position_drag: Res<DragState>,
     camera: Res<CameraState>,
 ) {
-    // Increment frame counter
-    state.frame_counter += 1;
-
     // Check if we're in interactive drag mode (either position or velocity)
     let is_dragging = velocity_drag.dragging || position_drag.dragging.is_some();
 
