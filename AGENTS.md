@@ -54,6 +54,18 @@ Instead, leverage the `cargo run --example` feature: create a small example in t
 Feel free to create multiple example files for different test cases; treat the more useful ones as mini-integration tests, and keep them around for future use.
 This might also be a better alternative to running one-off Python scripts for testing calculations.
 
+### Looking at the app
+
+Tests can't see the UI. After any change that could affect rendering (Bevy, bevy_egui or egui
+upgrades, camera/light/UI code), take a screenshot and look at it:
+
+```
+cargo build --release && scripts/screenshot.sh target/release/deorbiting shot.png
+```
+
+It runs the app in a headless sway (its own Wayland socket, nothing appears on the desktop)
+and saves the app's log to `shot.png.log`. Compare against a screenshot of the previous build.
+
 ### Tests vs Examples
 
 This project uses Rust's standard directory conventions:

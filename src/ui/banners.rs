@@ -212,14 +212,14 @@ fn render_collision_notification(
             });
     }
 
-    egui::TopBottomPanel::top("collision_notification")
+    egui::Panel::top("collision_notification")
         .frame(
             egui::Frame::NONE
                 .fill(egui::Color32::from_rgba_premultiplied(60, 20, 20, 250))
                 .inner_margin(egui::Margin::symmetric(16, 12))
                 .stroke(egui::Stroke::new(2.0_f32, colors::COLLISION_BORDER)),
         )
-        .show(ctx, |ui| {
+        .show(&mut super::viewport_ui(ctx, "collision_notification_root"), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(icons::icon_colored(
                     icons::WARNING,
@@ -284,14 +284,14 @@ fn render_collision_prediction_banner(
     let days = time_to_impact / SECONDS_PER_DAY;
     let speed_km_s = impact_velocity / 1000.0;
 
-    egui::TopBottomPanel::top("collision_banner")
+    egui::Panel::top("collision_banner")
         .frame(
             egui::Frame::NONE
                 .fill(colors::COLLISION_BG)
                 .inner_margin(egui::Margin::symmetric(16, 8))
                 .stroke(egui::Stroke::new(1.0_f32, colors::COLLISION_BORDER)),
         )
-        .show(ctx, |ui| {
+        .show(&mut super::viewport_ui(ctx, "collision_banner_root"), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(icons::icon_colored(
                     icons::WARNING,
@@ -388,14 +388,14 @@ fn render_collision_prediction_banner(
 fn render_escape_banner(ctx: &egui::Context, v_infinity: f64, _direction: bevy::math::DVec2) {
     let v_km_s = v_infinity / 1000.0;
 
-    egui::TopBottomPanel::top("escape_banner")
+    egui::Panel::top("escape_banner")
         .frame(
             egui::Frame::NONE
                 .fill(colors::ESCAPE_BG)
                 .inner_margin(egui::Margin::symmetric(16, 8))
                 .stroke(egui::Stroke::new(1.0_f32, colors::ESCAPE_BORDER)),
         )
-        .show(ctx, |ui| {
+        .show(&mut super::viewport_ui(ctx, "escape_banner_root"), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(icons::icon_colored(
                     icons::ARROW_RIGHT,
@@ -437,14 +437,14 @@ fn render_stable_orbit_banner(
     let a_au = semi_major_axis / AU_TO_METERS;
     let period_years = period / (365.25 * SECONDS_PER_DAY);
 
-    egui::TopBottomPanel::top("stable_banner")
+    egui::Panel::top("stable_banner")
         .frame(
             egui::Frame::NONE
                 .fill(colors::STABLE_BG)
                 .inner_margin(egui::Margin::symmetric(16, 8))
                 .stroke(egui::Stroke::new(1.0_f32, colors::STABLE_BORDER)),
         )
-        .show(ctx, |ui| {
+        .show(&mut super::viewport_ui(ctx, "stable_banner_root"), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(icons::icon_colored(
                     icons::SUCCESS,

@@ -61,14 +61,14 @@ pub fn dock_system(
 
     let dock_height = 56.0;
 
-    egui::TopBottomPanel::bottom("dock")
-        .exact_height(dock_height)
+    egui::Panel::bottom("dock")
+        .exact_size(dock_height)
         .frame(
             egui::Frame::NONE
                 .fill(colors::DOCK_BG)
                 .inner_margin(egui::Margin::symmetric(20, 12)),
         )
-        .show(ctx, |ui| {
+        .show(&mut super::viewport_ui(ctx, "dock_root"), |ui| {
             // Use a single horizontal_centered layout - NO nested horizontals!
             ui.horizontal_centered(|ui| {
                 use crate::ui::icons;

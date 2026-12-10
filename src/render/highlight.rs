@@ -126,7 +126,7 @@ fn detect_hover(
 
     // Don't detect hover if egui wants the pointer
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.wants_pointer_input()
+        && ctx.egui_wants_pointer_input()
     {
         hovered.body = None;
         return;
@@ -173,7 +173,7 @@ fn detect_selection(
 
     // Don't process click if egui wants the pointer (clicking on UI)
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.wants_pointer_input()
+        && ctx.egui_wants_pointer_input()
     {
         return;
     }
@@ -213,7 +213,7 @@ fn detect_right_click_menu(
 
     // Don't process if egui wants the pointer
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.wants_pointer_input()
+        && ctx.egui_wants_pointer_input()
     {
         return;
     }

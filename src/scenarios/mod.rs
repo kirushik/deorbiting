@@ -122,9 +122,19 @@ impl Plugin for ScenarioPlugin {
     }
 }
 
-/// Set the default scenario on startup.
-fn load_default_scenario(mut current: ResMut<CurrentScenario>) {
+/// Load the default scenario on startup.
+///
+/// Sends the same event as the scenario menu and reset, so the scenario's
+/// asteroid, time and camera are set up; setting the id alone left the app
+/// with the scenario's name but no asteroid.
+fn load_default_scenario(
+    mut current: ResMut<CurrentScenario>,
+    mut load_events: MessageWriter<LoadScenarioEvent>,
+) {
     current.id = "earth_collision";
+    load_events.write(LoadScenarioEvent {
+        scenario_id: current.id,
+    });
 }
 
 /// Handle scenario loading events.

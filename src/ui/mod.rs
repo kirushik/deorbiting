@@ -18,6 +18,21 @@ mod asteroid_placement;
 
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
+use bevy_egui::egui;
+
+/// Root `Ui` covering the whole viewport, for showing a `egui::Panel`.
+///
+/// egui 0.36 dropped context-level panels: `Panel::show` needs a parent `Ui`.
+/// Each system builds its own, with a distinct `id` to avoid id clashes.
+pub(crate) fn viewport_ui(ctx: &egui::Context, id: &'static str) -> egui::Ui {
+    egui::Ui::new(
+        ctx.clone(),
+        id.into(),
+        egui::UiBuilder::new()
+            .layer_id(egui::LayerId::background())
+            .max_rect(ctx.viewport_rect()),
+    )
+}
 
 pub use banners::BannerState;
 // context_card exports are used internally

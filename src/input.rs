@@ -156,7 +156,7 @@ fn handle_asteroid_drag(
     // to process drag updates and mouse release.
     if drag_state.dragging.is_none()
         && let Ok(ctx) = contexts.ctx_mut()
-        && ctx.wants_pointer_input()
+        && ctx.egui_wants_pointer_input()
     {
         return;
     }

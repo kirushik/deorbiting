@@ -21,8 +21,10 @@ impl Plugin for BackgroundPlugin {
 
 /// Spawn lighting for the scene.
 fn spawn_lighting(mut commands: Commands) {
-    // Ambient light for general visibility
-    commands.spawn(AmbientLight {
+    // Ambient light for general visibility. A resource: since Bevy 0.20 the
+    // `AmbientLight` component is a per-camera override that requires `Camera`,
+    // so spawning it alone creates a stray camera (which then grabs the egui context).
+    commands.insert_resource(GlobalAmbientLight {
         color: Color::WHITE,
         brightness: 200.0,
         affects_lightmapped_meshes: true,
@@ -32,7 +34,7 @@ fn spawn_lighting(mut commands: Commands) {
     commands.spawn((
         DirectionalLight {
             illuminance: 5000.0,
-            shadows_enabled: false,
+            shadow_maps_enabled: false,
             ..default()
         },
         Transform::from_xyz(0.0, 0.0, 100.0).looking_at(Vec3::ZERO, Vec3::Y),
