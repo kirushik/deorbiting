@@ -1127,6 +1127,35 @@ pub fn mark_asteroid_changed(state: &mut PredictionState, entity: Entity) {
 mod tests {
     use super::*;
 
+    fn path_with_times(times: &[f64]) -> TrajectoryPath {
+        TrajectoryPath {
+            points: times
+                .iter()
+                .map(|&time| TrajectoryPoint { pos: DVec2::ZERO, time, dominant_body: None })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pruning_drops_points_more_than_a_day_old() {
+        let day = 86_400.0;
+        let mut path = path_with_times(&[0.0, 5.0 * day, 9.5 * day, 12.0 * day]);
+        prune_old_points(&mut path, 10.0 * day);
+        let times: Vec<f64> = path.points.iter().map(|p| p.time).collect();
+        assert_eq!(times, vec![9.5 * day, 12.0 * day]);
+    }
+
+    /// Regression: when every point was stale, nothing matched the cutoff
+    /// and `unwrap_or(0)` kept them all.
+    #[test]
+    fn pruning_drops_everything_when_all_points_are_stale() {
+        let day = 86_400.0;
+        let mut path = path_with_times(&[0.0, 1.0 * day, 2.0 * day]);
+        prune_old_points(&mut path, 100.0 * day);
+        assert!(path.points.is_empty(), "kept {} stale points", path.points.len());
+    }
+
     #[test]
     fn test_trajectory_color_fades_with_distance() {
         // Sun-dominated (None) trajectory (selected=true for full opacity)

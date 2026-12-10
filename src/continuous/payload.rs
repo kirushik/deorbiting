@@ -79,7 +79,13 @@ impl ContinuousPayload {
                 ..
             } => {
                 let mdot = super::thrust::ion_fuel_consumption_rate(*thrust_n, *specific_impulse);
-                if mdot > 0.0 { fuel_mass_kg / mdot } else { f64::INFINITY }
+                if *fuel_mass_kg <= 0.0 {
+                    0.0
+                } else if mdot > 0.0 {
+                    fuel_mass_kg / mdot
+                } else {
+                    f64::INFINITY // burns no fuel: pushes until cancelled
+                }
             }
             ContinuousPayload::LaserAblation {
                 mission_duration, ..

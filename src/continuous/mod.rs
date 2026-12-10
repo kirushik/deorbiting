@@ -289,6 +289,14 @@ fn update_continuous_deflectors(
     let current_time = sim_time.current;
 
     for (entity, mut deflector) in deflectors.iter_mut() {
+        // A mission whose target is gone (destroyed, split, deleted) ends,
+        // whether it is still in transit or already operating.
+        if !deflector.is_finished() && asteroids.get(deflector.target).is_err() {
+            deflector.state = ContinuousDeflectorState::Cancelled;
+            commands.entity(entity).despawn();
+            continue;
+        }
+
         match &deflector.state {
             ContinuousDeflectorState::EnRoute { arrival_time } => {
                 if current_time >= *arrival_time {
@@ -319,13 +327,6 @@ fn update_continuous_deflectors(
             } => {
                 let started_at = *started_at;
                 let accumulated_delta_v = *accumulated_delta_v;
-
-                // Check if target still exists
-                if asteroids.get(deflector.target).is_err() {
-                    deflector.state = ContinuousDeflectorState::Cancelled;
-                    commands.entity(entity).despawn();
-                    continue;
-                }
 
                 // The mission ends when its fuel or time runs out: for an ion
                 // beam, fuel burns at a constant rate, so both are a fixed
@@ -648,6 +649,28 @@ mod tests {
         assert_eq!(started_at, arrival);
         let expected = ion_burn_rate(&d) * 10.0 * DAY;
         assert!((fuel_consumed / expected - 1.0).abs() < 1e-9);
+    }
+
+    /// Steps outside the window count nothing, in either state.
+    #[test]
+    fn progress_outside_the_window_changes_nothing() {
+        let mut d = deflector(ContinuousPayload::ion_beam_default(), operating_since(10.0 * DAY));
+        let pos = DVec2::new(AU_TO_METERS, 0.0);
+        update_deflector_progress(&mut d, 1e10, pos, 5.0 * DAY, DAY);
+        assert_eq!(fuel_and_dv(&d), (0.0, 0.0));
+    }
+
+    #[test]
+    fn empty_ion_beam_has_no_operating_time() {
+        let mut payload = ContinuousPayload::ion_beam_default();
+        if let ContinuousPayload::IonBeam { fuel_mass_kg, .. } = &mut payload {
+            *fuel_mass_kg = 0.0;
+        }
+        assert_eq!(payload.operating_duration(), 0.0);
+        if let ContinuousPayload::IonBeam { thrust_n, .. } = &mut payload {
+            *thrust_n = 0.0; // zero burn rate too
+        }
+        assert_eq!(payload.operating_duration(), 0.0);
     }
 
     #[test]
