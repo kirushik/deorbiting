@@ -354,6 +354,17 @@ mod tests {
     /// corrupt header could request gigabytes before any read failed.
     #[test]
     fn sample_count_beyond_the_data_is_rejected() {
-        assert!(EphemerisTable::from_bytes(&table_bytes(u32::MAX, 2)).is_err());
+        // Rejected by the count check, before allocating: a later read past
+        // the end would also be an error, so check which one.
+        for claimed in [3, u32::MAX] {
+            let err = EphemerisTable::from_bytes(&table_bytes(claimed, 2)).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    EphemerisTableError::Truncated { claimed: c, present: 2 } if c == claimed as usize
+                ),
+                "claimed {claimed}: got {err:?}"
+            );
+        }
     }
 }
