@@ -9,7 +9,12 @@ targets = [
 [advisories]
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
-ignore = []
+ignore = [
+    # Unmaintained, not vulnerable. Only reached via winit's Wayland
+    # client-side decorations (sctk-adwaita -> ab_glyph), for title-bar text.
+    # Drop once winit/sctk-adwaita move off it.
+    { id = "RUSTSEC-2026-0192", reason = "transitive via sctk-adwaita; no maintained alternative upstream yet" },
+]
 
 [licenses]
 confidence-threshold = 0.93

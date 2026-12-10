@@ -39,7 +39,7 @@ pub fn handle_asteroid_placement(
 
     // Don't interact if egui wants the pointer
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.wants_pointer_input()
+        && ctx.egui_wants_pointer_input()
     {
         return;
     }

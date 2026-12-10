@@ -138,7 +138,7 @@ pub fn box_selection_input(
     if mouse.just_pressed(MouseButton::Left) && !box_state.active {
         // Don't start if egui wants the pointer
         if let Ok(ctx) = contexts.ctx_mut()
-            && ctx.wants_pointer_input()
+            && ctx.egui_wants_pointer_input()
         {
             return;
         }

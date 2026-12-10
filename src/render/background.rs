@@ -32,7 +32,7 @@ fn spawn_lighting(mut commands: Commands) {
     commands.spawn((
         DirectionalLight {
             illuminance: 5000.0,
-            shadows_enabled: false,
+            shadow_maps_enabled: false,
             ..default()
         },
         Transform::from_xyz(0.0, 0.0, 100.0).looking_at(Vec3::ZERO, Vec3::Y),

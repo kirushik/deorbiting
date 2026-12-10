@@ -188,7 +188,7 @@ fn camera_zoom(
 
     // Skip zoom if egui wants the pointer (e.g., hovering over UI panel)
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.wants_pointer_input()
+        && ctx.egui_wants_pointer_input()
     {
         return;
     }
@@ -221,7 +221,7 @@ fn camera_pan(
 
     // Skip pan if egui wants the pointer (e.g., interacting with UI panel)
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.wants_pointer_input()
+        && ctx.egui_wants_pointer_input()
     {
         return;
     }

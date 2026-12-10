@@ -121,7 +121,7 @@ fn handle_velocity_drag(
     // to process drag updates and mouse release.
     if !drag_state.dragging
         && let Some(ctx) = contexts.ctx_mut().ok()
-        && ctx.wants_pointer_input()
+        && ctx.egui_wants_pointer_input()
     {
         return;
     }
