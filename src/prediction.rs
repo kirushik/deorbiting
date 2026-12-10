@@ -507,6 +507,7 @@ fn predict_trajectory(
                 &deflector_snapshot,
                 continuation,
                 per_asteroid_budget,
+                sim_time.current,
             );
 
             // Update budget with measured performance
@@ -626,12 +627,12 @@ fn prune_old_points(trajectory: &mut TrajectoryPath, current_time: f64) {
     // Keep some buffer (1 day) to avoid visual popping
     let cutoff = current_time - 86400.0;
 
-    // Find first point that's after cutoff
+    // Find first point that's after cutoff (none: every point is stale)
     let keep_from = trajectory
         .points
         .iter()
         .position(|p| p.time > cutoff)
-        .unwrap_or(0);
+        .unwrap_or(trajectory.points.len());
 
     if keep_from > 0 {
         trajectory.points.drain(0..keep_from);
@@ -833,6 +834,7 @@ fn predict_with_verlet_continue(
     deflectors: &[ContinuousDeflector],
     continuation: ContinuationState,
     step_budget: usize,
+    now: f64,
 ) -> PredictionResult {
     let config = PredictionConfig::default();
 
@@ -846,7 +848,10 @@ fn predict_with_verlet_continue(
     let mut dt = continuation.dt;
     let mut sim_t = continuation.sim_t;
     let mut step = continuation.steps;
-    let end_t = sim_t + settings.max_time;
+    // Keep the forecast max_time ahead of now. It is bounded by time, not by
+    // a total step count: the count since the cache was created only grows,
+    // so capping it froze the forecast once reached.
+    let end_t = now + settings.max_time;
     let asteroid_mass = body_state.mass;
     let has_deflectors = !deflectors.is_empty();
 
@@ -873,9 +878,8 @@ fn predict_with_verlet_continue(
 
     // Use the adaptive step budget from PredictionBudget
     let max_steps_this_frame = step + step_budget;
-    let max_total_steps = settings.max_steps;
 
-    while step < max_steps_this_frame && step < max_total_steps && sim_t < end_t {
+    while step < max_steps_this_frame && sim_t < end_t {
         // Velocity Verlet integration
         let pos_new = pos + vel * dt + acc * (0.5 * dt * dt);
         let new_time = sim_t + dt;

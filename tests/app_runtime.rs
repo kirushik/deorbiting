@@ -252,3 +252,55 @@ fn prediction_detects_a_plunge_into_the_sun() {
     assert!(path.ends_in_collision, "the prediction should end in a collision");
     assert_eq!(path.collision_target, Some(CelestialBodyId::Sun));
 }
+
+/// Regression: extending a cached prediction counted steps since the cache
+/// was created and stopped at `max_steps`, so once that total was reached the
+/// forecast never grew again and the clock overtook it. (The refresh test
+/// above only checks that refreshes happen.)
+#[test]
+fn forecast_stays_ahead_of_the_clock() {
+    let mut app = started_app();
+    {
+        let mut settings = app.world_mut().resource_mut::<PredictionSettings>();
+        settings.max_steps = 200;
+        // Extend every frame, so an unoptimised build keeps pace with the clock.
+        settings.update_interval = 1;
+    }
+    let target = asteroid_entity(&mut app);
+    {
+        // A circular orbit in the asteroid belt: no collision ends the forecast.
+        let r = 2.5 * AU_TO_METERS;
+        let v = (deorbiting::types::GM_SUN / r).sqrt();
+        let mut e = app.world_mut().entity_mut(target);
+        let mut s = e.get_mut::<BodyState>().unwrap();
+        s.pos = DVec2::new(r, 0.0);
+        s.vel = DVec2::new(0.0, v);
+    }
+    mark_asteroid_changed(&mut app.world_mut().resource_mut::<PredictionState>(), target);
+    run_frames(&mut app, 2);
+    let first_end = trajectory(&mut app).points.last().unwrap().time;
+
+    {
+        let mut time = app.world_mut().resource_mut::<SimulationTime>();
+        time.paused = false;
+        // ~1.6 simulated days per physics tick: far past the 200-step first
+        // forecast (~1.4 days), slow enough for an unoptimised build to keep up.
+        time.scale = 100.0;
+    }
+    run_frames(&mut app, 120);
+
+    let now = app.world().resource::<SimulationTime>().current;
+    let path = trajectory(&mut app);
+    let end = path.points.last().unwrap().time;
+    let day = 86_400.0;
+    assert!(
+        now > first_end,
+        "setup: the clock should pass the first forecast's end ({:.0} days ahead)",
+        (first_end - now) / day
+    );
+    assert!(
+        end > now,
+        "the forecast should stay ahead of the clock, but ends {:.0} days behind it",
+        (now - end) / day
+    );
+}
