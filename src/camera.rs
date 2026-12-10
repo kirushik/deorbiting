@@ -122,12 +122,15 @@ impl Plugin for CameraPlugin {
             .init_resource::<Messages<FocusOnEntityEvent>>()
             .add_systems(Startup, setup_camera)
             .add_systems(First, sync_camera_state)
-            // Camera zoom and pan use egui - run in EguiPrimaryContextPass
-            .add_systems(EguiPrimaryContextPass, (camera_zoom, camera_pan))
+            // Mouse handlers ask egui whether it wants the pointer - run in EguiPrimaryContextPass
+            .add_systems(
+                EguiPrimaryContextPass,
+                (camera_zoom, camera_pan, detect_double_click),
+            )
             // These don't use egui - run in Update
             .add_systems(
                 Update,
-                (detect_double_click, animate_focus, handle_focus_events),
+                (animate_focus, handle_focus_events),
             );
     }
 }
@@ -279,11 +282,19 @@ fn detect_double_click(
     mut focus: ResMut<CameraFocus>,
     time: Res<Time>,
     drag_state: Res<DragState>,
-    egui_input: Res<bevy_egui::input::EguiWantsInput>,
+    mut contexts: bevy_egui::EguiContexts,
 ) {
-    // Skip double-click detection during asteroid drag, or when the click
-    // lands on the UI (e.g. double-clicking a value in the context card)
-    if drag_state.dragging.is_some() || egui_input.wants_any_pointer_input() {
+    // Skip double-click detection during asteroid drag
+    if drag_state.dragging.is_some() {
+        return;
+    }
+
+    // Skip clicks on the UI (e.g. double-clicking a value in the context
+    // card). Runs in the egui pass, like the other mouse handlers, so this
+    // reflects the current frame rather than the previous one.
+    if let Ok(ctx) = contexts.ctx_mut()
+        && ctx.egui_wants_pointer_input()
+    {
         return;
     }
 
