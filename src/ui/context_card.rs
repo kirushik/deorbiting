@@ -35,11 +35,11 @@ mod colors {
 }
 
 /// Card dimensions for positioning calculations.
-const CARD_WIDTH: f32 = 200.0;
-const CARD_HEIGHT: f32 = 180.0; // Approximate height
-const CARD_MARGIN: f32 = 30.0; // Distance from object (per UI_GUIDELINES.md)
-const DOCK_HEIGHT: f32 = 56.0;
-const VELOCITY_ARROW_LENGTH: f32 = 35.0; // Approximate max arrow length to avoid
+pub const CARD_WIDTH: f32 = 200.0;
+pub const CARD_HEIGHT: f32 = 180.0; // Approximate height
+pub const CARD_MARGIN: f32 = 30.0; // Distance from object (per UI_GUIDELINES.md)
+pub const DOCK_HEIGHT: f32 = 56.0;
+pub const VELOCITY_ARROW_LENGTH: f32 = 35.0; // Approximate max arrow length to avoid
 
 // Physical constants for formatting
 const EARTH_MASS: f64 = 5.972e24; // kg
@@ -181,12 +181,15 @@ fn score_card_position(
 /// 8-position label placement algorithm.
 /// Tries 8 candidate positions around the object and picks the best one.
 /// Based on cartographic label placement principles.
-fn smart_card_position(
-    ctx: &egui::Context,
+///
+/// `screen` is the viewport rectangle (`ctx.viewport_rect()`); taking it
+/// instead of the context keeps this a pure function, tested in
+/// `tests/ui_logic.rs`.
+pub fn smart_card_position(
+    screen: egui::Rect,
     screen_pos: Vec2,
     velocity_dir: Option<Vec2>,
 ) -> egui::Pos2 {
-    let screen = ctx.viewport_rect();
     let usable_bottom = screen.bottom() - DOCK_HEIGHT - 10.0;
 
     // Define 8 candidate positions: E, NE, N, NW, W, SW, S, SE
@@ -385,7 +388,7 @@ fn render_celestial_card(
     velocity_dir: Option<Vec2>,
 ) {
     // Smart positioning to avoid obstructing the object
-    let card_pos = smart_card_position(ctx, screen_pos, velocity_dir);
+    let card_pos = smart_card_position(ctx.viewport_rect(), screen_pos, velocity_dir);
 
     egui::Window::new("Selected Body")
         .title_bar(false)
@@ -479,7 +482,7 @@ fn render_asteroid_card(
     };
 
     // Smart positioning to avoid obstructing the object AND velocity arrow
-    let card_pos = smart_card_position(ctx, screen_pos, velocity_dir);
+    let card_pos = smart_card_position(ctx.viewport_rect(), screen_pos, velocity_dir);
 
     egui::Window::new("Asteroid")
         .title_bar(false)
