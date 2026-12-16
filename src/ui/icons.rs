@@ -33,6 +33,39 @@ pub fn icon_colored(icon_str: &str, size: f32, color: egui::Color32) -> egui::Ri
     icon(icon_str, size).color(color)
 }
 
+/// An icon followed by text, for buttons and labels: the icon in the Phosphor
+/// font, the text in the UI font. (A single `RichText` can't mix them; with the
+/// icon in the text font it falls back to a wrong glyph or a box.)
+pub fn icon_text(
+    icon_str: &str,
+    text: &str,
+    size: f32,
+    color: egui::Color32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        icon_str,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::new(size, egui::FontFamily::Name(PHOSPHOR_FONT.into())),
+            color,
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
+    job.append(
+        text,
+        size * 0.4,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(size),
+            color,
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
+    job
+}
+
 /// Resource to track font initialization state.
 /// UI systems should only run when this reaches 2+ (one frame after fonts are set).
 #[derive(Resource, Default)]

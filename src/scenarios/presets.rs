@@ -19,13 +19,13 @@ pub static SCENARIOS: &[Scenario] = &[
 
 /// Scenario 1: Earth Collision Course (Default/Tutorial)
 ///
-/// An asteroid is positioned ahead of Earth in its orbit, moving retrograde.
-/// This creates a collision course with Earth in approximately 180 days.
+/// An asteroid is positioned ~180° ahead of Earth in its orbit, moving
+/// retrograde: they close head-on and collide in about 90 days.
 /// Allows realistic continuous deflection methods to work.
 pub static EARTH_COLLISION: Scenario = Scenario {
     id: "earth_collision",
     name: "Earth Collision Course",
-    description: "Asteroid on collision course with Earth (~180 days). Allows realistic continuous deflection.",
+    description: "Head-on collision course with Earth in ~90 days. Time enough for continuous deflection.",
     asteroid_pos: None,   // Computed dynamically: ~180° ahead of Earth
     asteroid_vel: None,   // Computed dynamically: retrograde at Earth's orbital velocity
     asteroid_mass: 1e10,  // ~170m diameter (challenging, may need heavy weapon)

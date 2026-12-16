@@ -28,7 +28,7 @@ use self::sync::{sync_asteroid_positions, sync_celestial_positions};
 // Re-export for use in other modules
 pub use self::bodies::CelestialBody;
 pub use self::effects::{ImpactEffect, ImpactEffectType, SpawnImpactEffectEvent};
-pub use self::highlight::{HoveredBody, SelectedBody};
+pub use self::highlight::{HoverDetectionSet, HoveredBody, SelectedBody};
 pub use self::scaling::ScalingSettings;
 
 /// Plugin aggregating all rendering functionality.
@@ -75,6 +75,8 @@ impl Plugin for RenderPlugin {
 pub mod z_layers {
     /// Background elements (starfield).
     pub const BACKGROUND: f32 = 0.0;
+    /// Planet and moon orbit lines: under predictions, which often follow them.
+    pub const ORBITS: f32 = 0.5;
     /// Trajectory prediction lines.
     pub const TRAJECTORY: f32 = 1.0;
     /// Celestial bodies (Sun, planets, moons).

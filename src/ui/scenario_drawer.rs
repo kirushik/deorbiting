@@ -71,7 +71,10 @@ pub fn scenario_drawer_system(
                 ));
 
             frame.show(ui, |ui| {
-                ui.set_min_width(ctx.viewport_rect().width());
+                // Inner width: the frame's margins (20 px each side) come on top
+                let inner_width = ctx.viewport_rect().width() - 40.0;
+                ui.set_min_width(inner_width);
+                ui.set_max_width(inner_width);
                 ui.set_min_height(drawer_height);
 
                 // Header
@@ -134,13 +137,33 @@ pub fn scenario_drawer_system(
     }
 }
 
-/// System to handle keyboard shortcuts for the drawer.
+/// Keyboard: M toggles the drawer; Esc closes the topmost transient thing
+/// (radial menu, box selection, placement mode, drawer, then the selection)
+/// and never opens anything.
 pub fn scenario_drawer_keyboard(
     keys: Res<ButtonInput<KeyCode>>,
     mut drawer_state: ResMut<ScenarioDrawerState>,
+    mut radial_menu: ResMut<super::RadialMenuState>,
+    mut box_state: ResMut<super::box_selection::BoxSelectionState>,
+    mut placement: ResMut<super::AsteroidPlacementMode>,
+    mut selected: ResMut<crate::render::SelectedBody>,
 ) {
-    if keys.just_pressed(KeyCode::Escape) {
+    if keys.just_pressed(KeyCode::KeyM) {
         drawer_state.open = !drawer_state.open;
+    }
+
+    if keys.just_pressed(KeyCode::Escape) {
+        if radial_menu.open {
+            radial_menu.open = false;
+        } else if box_state.active {
+            box_state.active = false;
+        } else if placement.active {
+            placement.active = false;
+        } else if drawer_state.open {
+            drawer_state.open = false;
+        } else {
+            selected.body = None;
+        }
     }
 }
 
@@ -152,8 +175,8 @@ fn render_scenario_card(
     description: &str,
     is_current: bool,
 ) -> bool {
-    let card_width = 170.0;
-    let card_height = 110.0;
+    let card_width = 180.0;
+    let card_height = 124.0;
 
     let (icon, icon_color) = scenario_icon(id);
 
@@ -204,21 +227,20 @@ fn render_scenario_card(
         egui::Color32::WHITE,
     );
 
-    // Description (truncated at word boundary, with tooltip for full text)
-    let max_chars = 28;
-    let desc_short = if description.len() > max_chars {
-        // Find last space before max_chars to truncate at word boundary
-        let truncate_at = description[..max_chars].rfind(' ').unwrap_or(max_chars - 3);
-        format!("{}...", &description[..truncate_at])
-    } else {
-        description.to_string()
-    };
-    ui.painter().text(
-        egui::pos2(inner_rect.center().x, inner_rect.top() + 80.0),
-        egui::Align2::CENTER_CENTER,
-        &desc_short,
-        egui::FontId::proportional(11.0), // Slightly smaller font
-        egui::Color32::from_rgb(160, 160, 175),
+    // Description: wrapped to three lines, ellipsis beyond (full text on hover)
+    let mut job = egui::text::LayoutJob::simple(
+        description.to_owned(),
+        egui::FontId::proportional(12.0),
+        egui::Color32::from_rgb(185, 185, 200),
+        inner_rect.width(),
+    );
+    job.wrap.max_rows = 3;
+    job.halign = egui::Align::Center;
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        egui::pos2(inner_rect.center().x, inner_rect.top() + 66.0),
+        galley,
+        egui::Color32::from_rgb(185, 185, 200),
     );
 
     // Current indicator - use Phosphor check icon, not ASCII asterisk

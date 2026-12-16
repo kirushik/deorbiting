@@ -13,7 +13,7 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::EguiContexts;
 
 use crate::asteroid::Asteroid;
-use crate::camera::MainCamera;
+use crate::camera::{CameraState, MainCamera};
 use crate::collision::CollisionState;
 use crate::physics::IntegratorStates;
 use crate::prediction::PredictionState;
@@ -48,57 +48,76 @@ pub struct VelocityDragState {
     pub target: Option<Entity>,
     /// Initial velocity when drag started.
     pub initial_velocity: DVec2,
-    /// Initial cursor position when drag started (render coords).
+    /// Offset from the arrow tip to the cursor at drag start (render units).
     pub initial_cursor: Vec2,
     /// Whether we auto-paused when starting drag.
     pub auto_paused: bool,
 }
 
-/// Convert velocity magnitude to arrow length using square root scale.
-///
-/// Square root scaling provides good resolution in the 1-50 km/s range
-/// while still supporting higher velocities. This is ideal for asteroid
-/// mission planning where typical velocities are 5-30 km/s.
-fn velocity_to_arrow_length(vel_magnitude: f64) -> f32 {
-    const MIN_LENGTH: f32 = 1.0; // Base length for zero velocity
-    const MAX_LENGTH: f32 = 30.0; // Maximum arrow length
-    const SCALE_FACTOR: f32 = 3.5; // Multiplier for sqrt(v_km/s)
+/// Arrow length (logical px) at zero speed.
+const ARROW_MIN_PX: f32 = 14.0;
+/// Arrow length (logical px) per sqrt(km/s).
+const ARROW_PX_PER_SQRT_KMS: f32 = 22.0;
+/// Longest arrow (logical px); faster speeds can't be set by dragging.
+const ARROW_MAX_PX: f32 = 180.0;
+/// Grab radius (logical px) around the arrow tip.
+const TIP_GRAB_PX: f32 = 12.0;
+/// With Shift held, velocity changes this much slower than the cursor.
+const FINE_FACTOR: f64 = 0.1;
 
+/// Convert velocity magnitude (m/s) to arrow length (logical px), square-root
+/// scaled: good resolution at 1–50 km/s while still showing faster bodies.
+pub fn velocity_to_arrow_px(vel_magnitude: f64) -> f32 {
     if vel_magnitude < 1.0 {
-        return MIN_LENGTH;
+        return ARROW_MIN_PX;
     }
-
     let vel_km_s = (vel_magnitude / 1000.0) as f32;
-    let length = MIN_LENGTH + vel_km_s.sqrt() * SCALE_FACTOR;
-    length.clamp(MIN_LENGTH, MAX_LENGTH)
+    (ARROW_MIN_PX + vel_km_s.sqrt() * ARROW_PX_PER_SQRT_KMS).clamp(ARROW_MIN_PX, ARROW_MAX_PX)
 }
 
-/// Convert arrow length back to velocity magnitude.
-/// Caps at MAX_LENGTH for consistency with velocity_to_arrow_length.
-fn arrow_length_to_velocity(length: f32) -> f64 {
-    const MIN_LENGTH: f32 = 1.0;
-    const MAX_LENGTH: f32 = 30.0; // Must match velocity_to_arrow_length
-    const SCALE_FACTOR: f32 = 3.5;
-
-    // Cap input length to match visual display limits
-    let capped_length = length.clamp(MIN_LENGTH, MAX_LENGTH);
-
-    if capped_length <= MIN_LENGTH {
-        return 0.0;
-    }
-
-    let sqrt_v_km_s = (capped_length - MIN_LENGTH) / SCALE_FACTOR;
+/// Inverse of [`velocity_to_arrow_px`]: arrow length (px) to speed (m/s).
+pub fn arrow_px_to_velocity(length_px: f32) -> f64 {
+    let capped = length_px.clamp(ARROW_MIN_PX, ARROW_MAX_PX);
+    let sqrt_v_km_s = (capped - ARROW_MIN_PX) / ARROW_PX_PER_SQRT_KMS;
     (sqrt_v_km_s * sqrt_v_km_s) as f64 * 1000.0
 }
 
+/// Arrow tip of an asteroid at `base` (render units) moving at `vel` (m/s).
+fn arrow_tip(base: Vec2, vel: DVec2, camera: &CameraState) -> Vec2 {
+    base + arrow_direction(vel) * camera.px(velocity_to_arrow_px(vel.length()))
+}
+
+/// Unit direction of the arrow (+x for a body at rest).
+fn arrow_direction(vel: DVec2) -> Vec2 {
+    if vel.length() < 1.0 {
+        Vec2::X
+    } else {
+        let d = vel.normalize();
+        Vec2::new(d.x as f32, d.y as f32)
+    }
+}
+
+/// Velocity for an arrow tip dragged to `tip` (render units) from `base`.
+fn velocity_for_tip(base: Vec2, tip: Vec2, camera: &CameraState) -> DVec2 {
+    let delta = tip - base;
+    let length_px = delta.length() / camera.world_per_px.max(f32::EPSILON);
+    if length_px < ARROW_MIN_PX * 0.5 {
+        return DVec2::ZERO;
+    }
+    let dir = delta.normalize();
+    DVec2::new(dir.x as f64, dir.y as f64) * arrow_px_to_velocity(length_px)
+}
+
 /// Handle mouse interaction with velocity handles.
-/// Now supports clicking ANY asteroid's arrow, not just selected.
-/// Auto-pauses simulation when starting to drag.
+/// Supports any asteroid's arrow, not just the selected one; auto-pauses
+/// the simulation while dragging. Shift gives fine control.
 #[allow(clippy::too_many_arguments)]
 fn handle_velocity_drag(
     mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
     window_query: Query<&Window, With<PrimaryWindow>>,
     camera_query: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    camera_state: Res<CameraState>,
     mut asteroids: Query<(Entity, &Transform, &mut BodyState), With<Asteroid>>,
     mut selected: ResMut<SelectedBody>,
     mut sim_time: ResMut<SimulationTime>,
@@ -116,12 +135,11 @@ fn handle_velocity_drag(
         drag_state.auto_paused = false;
     }
 
-    // IMPORTANT: Only check egui wants pointer when NOT already dragging.
-    // If we're dragging and mouse passes over an egui window, we still need
-    // to process drag updates and mouse release.
+    // Only check the UI when NOT already dragging: a drag that passes over a
+    // panel must still update and end.
     if !drag_state.dragging
         && let Some(ctx) = contexts.ctx_mut().ok()
-        && ctx.egui_wants_pointer_input()
+        && crate::ui::pointer_over_ui(ctx)
     {
         return;
     }
@@ -142,85 +160,47 @@ fn handle_velocity_drag(
         return;
     };
 
-    // Check hover state for cursor feedback
-    let hover_radius = 4.0;
-    let mut hovering_arrow = false;
+    // Closest arrow tip within grab range of the cursor
+    let grab = camera_state.px(TIP_GRAB_PX);
+    let tip_under_cursor = asteroids
+        .iter()
+        .map(|(entity, transform, body_state)| {
+            let tip = arrow_tip(
+                transform.translation.truncate(),
+                body_state.vel,
+                &camera_state,
+            );
+            (entity, tip, (world_pos - tip).length())
+        })
+        .filter(|(_, _, d)| *d < grab)
+        .min_by(|a, b| a.2.total_cmp(&b.2));
 
-    for (_, transform, body_state) in asteroids.iter() {
-        let asteroid_render_pos = transform.translation.truncate();
-        let vel_magnitude = body_state.vel.length();
-        let arrow_length = velocity_to_arrow_length(vel_magnitude);
-        let direction = if vel_magnitude < 1.0 {
-            Vec2::X
-        } else {
-            let vel_dir = body_state.vel.normalize_or_zero();
-            Vec2::new(vel_dir.x as f32, vel_dir.y as f32)
-        };
-        let tip_pos = asteroid_render_pos + direction * arrow_length;
-
-        if (world_pos - tip_pos).length() < hover_radius {
-            hovering_arrow = true;
-            break;
-        }
-    }
-
-    // Set cursor based on state
+    // Cursor feedback
     if let Ok(ctx) = contexts.ctx_mut() {
         if drag_state.dragging {
             ctx.set_cursor_icon(bevy_egui::egui::CursorIcon::Grabbing);
-        } else if hovering_arrow {
+        } else if tip_under_cursor.is_some() {
             ctx.set_cursor_icon(bevy_egui::egui::CursorIcon::Grab);
         }
     }
 
     // Start drag on mouse down near ANY asteroid's arrow tip
-    if mouse.just_pressed(MouseButton::Left) && !drag_state.dragging {
-        let click_radius = 3.5; // Generous click area
+    if mouse.just_pressed(MouseButton::Left)
+        && !drag_state.dragging
+        && let Some((entity, tip, _)) = tip_under_cursor
+        && let Ok((_, _, body_state)) = asteroids.get(entity)
+    {
+        // Auto-pause if simulation is running
+        drag_state.auto_paused = !sim_time.paused;
+        sim_time.paused = true;
 
-        // Find the closest arrow tip that was clicked
-        let mut closest_entity: Option<Entity> = None;
-        let mut closest_dist = click_radius;
+        selected.body = Some(SelectableBody::Asteroid(entity));
 
-        for (entity, transform, body_state) in asteroids.iter() {
-            let asteroid_render_pos = transform.translation.truncate();
-            let vel_magnitude = body_state.vel.length();
-            let arrow_length = velocity_to_arrow_length(vel_magnitude);
-            let direction = if vel_magnitude < 1.0 {
-                Vec2::X
-            } else {
-                let vel_dir = body_state.vel.normalize_or_zero();
-                Vec2::new(vel_dir.x as f32, vel_dir.y as f32)
-            };
-            let tip_pos = asteroid_render_pos + direction * arrow_length;
-
-            let dist = (world_pos - tip_pos).length();
-            if dist < closest_dist {
-                closest_dist = dist;
-                closest_entity = Some(entity);
-            }
-        }
-
-        if let Some(entity) = closest_entity {
-            // Auto-pause if simulation is running
-            let was_paused = sim_time.paused;
-            if !was_paused {
-                sim_time.paused = true;
-                drag_state.auto_paused = true;
-            } else {
-                drag_state.auto_paused = false;
-            }
-
-            // Select this asteroid
-            selected.body = Some(SelectableBody::Asteroid(entity));
-
-            // Get initial velocity
-            if let Ok((_, _, body_state)) = asteroids.get(entity) {
-                drag_state.dragging = true;
-                drag_state.target = Some(entity);
-                drag_state.initial_velocity = body_state.vel;
-                drag_state.initial_cursor = world_pos;
-            }
-        }
+        drag_state.dragging = true;
+        drag_state.target = Some(entity);
+        drag_state.initial_velocity = body_state.vel;
+        // Keep the grab point's offset from the tip, so grabbing doesn't jump.
+        drag_state.initial_cursor = world_pos - tip;
     }
 
     // Continue drag
@@ -229,45 +209,36 @@ fn handle_velocity_drag(
         && let Some(target_entity) = drag_state.target
         && let Ok((_, transform, mut body_state)) = asteroids.get_mut(target_entity)
     {
-        let asteroid_render_pos = transform.translation.truncate();
-
-        // Vector from asteroid to cursor
-        let delta = world_pos - asteroid_render_pos;
-        let length = delta.length();
-
-        let old_vel = body_state.vel;
-        if length > 0.5 {
-            let direction = delta.normalize();
-            let new_vel_magnitude = arrow_length_to_velocity(length);
-
-            body_state.vel = DVec2::new(
-                direction.x as f64 * new_vel_magnitude,
-                direction.y as f64 * new_vel_magnitude,
-            );
-        } else {
-            body_state.vel = DVec2::ZERO;
+        let base = transform.translation.truncate();
+        let tip = world_pos - drag_state.initial_cursor;
+        let mut new_vel = velocity_for_tip(base, tip, &camera_state);
+        if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            new_vel =
+                drag_state.initial_velocity + (new_vel - drag_state.initial_velocity) * FINE_FACTOR;
         }
 
+        let old_vel = body_state.vel;
+        body_state.vel = new_vel;
+
         // Real-time preview
-        if (body_state.vel - old_vel).length() > 10.0 {
+        if (body_state.vel - old_vel).length() > 1.0 {
             crate::prediction::mark_asteroid_changed(&mut prediction_state, target_entity);
         }
     }
 
     // End drag on mouse release
-    if mouse.just_released(MouseButton::Left) && drag_state.dragging {
-        if let Some(target_entity) = drag_state.target {
-            // Only update if entity still exists
-            if asteroids.contains(target_entity) {
-                integrator_states.remove(target_entity);
-                crate::prediction::mark_asteroid_changed(&mut prediction_state, target_entity);
+    if !mouse.pressed(MouseButton::Left) && drag_state.dragging {
+        if let Some(target_entity) = drag_state.target
+            && asteroids.contains(target_entity)
+        {
+            integrator_states.remove(target_entity);
+            crate::prediction::mark_asteroid_changed(&mut prediction_state, target_entity);
 
-                if let Ok((_, _, body_state)) = asteroids.get(target_entity) {
-                    info!(
-                        "Velocity updated to {:.2} km/s",
-                        body_state.vel.length() / 1000.0
-                    );
-                }
+            if let Ok((_, _, body_state)) = asteroids.get(target_entity) {
+                info!(
+                    "Velocity updated to {:.2} km/s",
+                    body_state.vel.length() / 1000.0
+                );
             }
         }
         drag_state.dragging = false;
@@ -279,6 +250,54 @@ fn handle_velocity_drag(
             drag_state.auto_paused = false;
         }
     }
+
+    // Speed label at the selected asteroid's arrow tip
+    let label_target = drag_state.target.or(match selected.body {
+        Some(SelectableBody::Asteroid(e)) => Some(e),
+        _ => None,
+    });
+    if let Some(entity) = label_target
+        && let Ok((_, transform, body_state)) = asteroids.get(entity)
+        && let Ok(ctx) = contexts.ctx_mut()
+    {
+        let tip = arrow_tip(
+            transform.translation.truncate(),
+            body_state.vel,
+            &camera_state,
+        );
+        let dir = arrow_direction(body_state.vel);
+        if let Ok(screen) = camera.world_to_viewport(camera_transform, tip.extend(0.0)) {
+            // Place the label just past the tip, along the arrow.
+            let pos = bevy_egui::egui::pos2(screen.x + dir.x * 14.0, screen.y - dir.y * 14.0);
+            let anchor = bevy_egui::egui::Align2([
+                if dir.x >= 0.0 {
+                    bevy_egui::egui::Align::Min
+                } else {
+                    bevy_egui::egui::Align::Max
+                },
+                bevy_egui::egui::Align::Center,
+            ]);
+            let mut text = format!("{:.1} km/s", body_state.vel.length() / 1000.0);
+            if drag_state.dragging {
+                let dv = (body_state.vel - drag_state.initial_velocity).length() / 1000.0;
+                text.push_str(&format!("  Δv {:.2}", dv));
+                if !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+                    text.push_str("  (Shift: fine)");
+                }
+            }
+            let painter = ctx.layer_painter(bevy_egui::egui::LayerId::new(
+                bevy_egui::egui::Order::Foreground,
+                bevy_egui::egui::Id::new("velocity_label"),
+            ));
+            painter.text(
+                pos,
+                anchor,
+                text,
+                bevy_egui::egui::FontId::proportional(13.0),
+                bevy_egui::egui::Color32::from_rgb(150, 235, 180),
+            );
+        }
+    }
 }
 
 /// Draw velocity arrows for ALL asteroids.
@@ -286,6 +305,7 @@ fn handle_velocity_drag(
 /// Other asteroids: dim gray
 fn draw_velocity_handles(
     asteroids: Query<(Entity, &Transform, &BodyState), With<Asteroid>>,
+    camera_state: Res<CameraState>,
     selected: Res<SelectedBody>,
     collision_state: Res<CollisionState>,
     drag_state: Res<VelocityDragState>,
@@ -310,13 +330,8 @@ fn draw_velocity_handles(
             z_layers::UI_HANDLES,
         );
 
-        let arrow_length = velocity_to_arrow_length(vel_magnitude);
-        let direction = if vel_magnitude < 1.0 {
-            Vec2::X
-        } else {
-            let vel_dir = body_state.vel.normalize_or_zero();
-            Vec2::new(vel_dir.x as f32, vel_dir.y as f32)
-        };
+        let arrow_length = camera_state.px(velocity_to_arrow_px(vel_magnitude));
+        let direction = arrow_direction(body_state.vel);
 
         // Choose color based on selection and drag state
         let is_selected = selected_entity == Some(entity);
@@ -341,7 +356,8 @@ fn draw_velocity_handles(
             direction,
             arrow_length,
             color,
-            is_selected || is_dragging,
+            (is_selected || is_dragging).then(|| camera_state.px(4.0)),
+            camera_state.px(9.0),
         );
     }
 }
@@ -353,7 +369,8 @@ fn draw_arrow(
     direction: Vec2,
     length: f32,
     color: Color,
-    show_grip: bool,
+    grip_radius: Option<f32>,
+    head_size: f32,
 ) {
     let tip = base + Vec3::new(direction.x * length, direction.y * length, 0.0);
 
@@ -361,7 +378,6 @@ fn draw_arrow(
     gizmos.line(base, tip, color);
 
     // Arrowhead (two lines at ~30 degrees)
-    let head_size = (length * 0.15).max(1.0);
     let angle = direction.y.atan2(direction.x);
 
     for offset in [-0.5_f32, 0.5_f32] {
@@ -376,8 +392,7 @@ fn draw_arrow(
     }
 
     // Draw a small circle at the tip for easier clicking (only for selected/dragging)
-    if show_grip {
-        let tip_radius = 0.8;
+    if let Some(tip_radius) = grip_radius {
         let segments = 12;
         for i in 0..segments {
             let t0 = (i as f32 / segments as f32) * std::f32::consts::TAU;
@@ -397,40 +412,50 @@ mod tests {
 
     #[test]
     fn test_velocity_arrow_length_minimum() {
-        assert!(velocity_to_arrow_length(0.0) <= 1.1);
-        assert!(velocity_to_arrow_length(0.5) <= 1.1);
+        assert_eq!(velocity_to_arrow_px(0.0), ARROW_MIN_PX);
+        assert_eq!(velocity_to_arrow_px(0.5), ARROW_MIN_PX);
     }
 
     #[test]
     fn test_velocity_arrow_length_increases() {
-        let len_1kms = velocity_to_arrow_length(1_000.0);
-        let len_10kms = velocity_to_arrow_length(10_000.0);
-        let len_30kms = velocity_to_arrow_length(30_000.0);
-
-        assert!(len_10kms > len_1kms, "10 km/s should be longer than 1 km/s");
-        assert!(
-            len_30kms > len_10kms,
-            "30 km/s should be longer than 10 km/s"
-        );
+        let len_1kms = velocity_to_arrow_px(1_000.0);
+        let len_10kms = velocity_to_arrow_px(10_000.0);
+        let len_30kms = velocity_to_arrow_px(30_000.0);
+        assert!(len_10kms > len_1kms);
+        assert!(len_30kms > len_10kms);
+        // A typical 30 km/s asteroid gets a comfortably grabbable arrow
+        assert!(len_30kms > 100.0 && len_30kms <= ARROW_MAX_PX);
     }
 
     #[test]
     fn test_velocity_arrow_length_maximum() {
-        let len = velocity_to_arrow_length(1_000_000.0);
-        assert!(len <= 30.0, "Arrow length should not exceed maximum");
+        assert!(velocity_to_arrow_px(1_000_000.0) <= ARROW_MAX_PX);
     }
 
     #[test]
     fn test_arrow_length_roundtrip() {
-        let original_vel = 15_000.0;
-        let length = velocity_to_arrow_length(original_vel);
-        let recovered_vel = arrow_length_to_velocity(length);
+        for v in [1_000.0, 15_000.0, 42_000.0] {
+            let recovered = arrow_px_to_velocity(velocity_to_arrow_px(v));
+            assert!((recovered - v).abs() / v < 1e-4, "{v} -> {recovered}");
+        }
+    }
 
-        let error = (recovered_vel - original_vel).abs() / original_vel;
-        assert!(
-            error < 0.01,
-            "Roundtrip error should be < 1%, got {}%",
-            error * 100.0
-        );
+    #[test]
+    fn test_tip_roundtrip_any_zoom() {
+        for zoom in [0.001_f32, 0.3, 1.0, 50.0] {
+            let camera = CameraState {
+                zoom,
+                world_per_px: crate::camera::world_per_px(zoom, 900.0),
+            };
+            let base = Vec2::new(100.0, -40.0);
+            let vel = DVec2::new(-12_000.0, 25_000.0);
+            let tip = arrow_tip(base, vel, &camera);
+            let back = velocity_for_tip(base, tip, &camera);
+            // f32 render coordinates: relative error, worst at the deepest zoom
+            assert!(
+                (back - vel).length() / vel.length() < 1e-4,
+                "zoom {zoom}: {back:?}"
+            );
+        }
     }
 }

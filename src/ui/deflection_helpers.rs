@@ -73,6 +73,30 @@ impl DeflectionMethod {
         }
     }
 
+    /// One-line explanation shown on hover.
+    pub fn description(&self) -> &'static str {
+        match self {
+            DeflectionMethod::Kinetic => {
+                "Ram a spacecraft into it (like DART): one instant push on arrival."
+            }
+            DeflectionMethod::Nuclear => {
+                "Stand-off nuclear blast beside it: a large instant push on arrival."
+            }
+            DeflectionMethod::NuclearSplit => {
+                "Nuclear blast that breaks it into two diverging fragments."
+            }
+            DeflectionMethod::IonBeam => {
+                "A spacecraft hovers alongside and pushes it with its ion exhaust, for months."
+            }
+            DeflectionMethod::LaserAblation => {
+                "Laser vaporises its surface; the vapour plume pushes it, steadily."
+            }
+            DeflectionMethod::SolarSail => {
+                "A large sail attached to it: sunlight pushes it away from the Sun, gently."
+            }
+        }
+    }
+
     /// Check if this is a continuous deflection method.
     pub fn is_continuous(&self) -> bool {
         matches!(

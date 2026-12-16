@@ -7,9 +7,10 @@ use bevy_egui::{EguiContexts, egui};
 
 use bevy_egui::EguiPrimaryContextPass;
 
+use crate::camera::CameraState;
 use crate::camera::MainCamera;
 use crate::ephemeris::data::CelestialBodyId;
-use crate::render::bodies::CelestialBody;
+use crate::render::bodies::{CelestialBody, EffectiveVisualRadius};
 
 /// Plugin providing body label rendering.
 pub struct LabelPlugin;
@@ -65,8 +66,9 @@ fn is_moon(id: CelestialBodyId) -> bool {
 /// Draw labels for all celestial bodies.
 fn draw_body_labels(
     mut egui_ctx: EguiContexts,
-    bodies: Query<(&CelestialBody, &Transform)>,
+    bodies: Query<(&CelestialBody, &Transform, &EffectiveVisualRadius)>,
     camera: Query<(&Camera, &GlobalTransform, &Projection), With<MainCamera>>,
+    camera_state: Res<CameraState>,
     settings: Res<LabelSettings>,
 ) {
     if !settings.visible {
@@ -93,7 +95,7 @@ fn draw_body_labels(
         .show(ctx, |ui| {
             let painter = ui.painter();
 
-            for (body, transform) in bodies.iter() {
+            for (body, transform, radius) in bodies.iter() {
                 // Skip labels based on zoom level and body type
                 let is_moon_body = is_moon(body.id);
                 let max_zoom = if is_moon_body {
@@ -113,11 +115,11 @@ fn draw_body_labels(
                     continue;
                 };
 
-                // Offset label slightly below and to the right of the body
-                let label_pos = egui::pos2(
-                    screen_pos.x + settings.offset,
-                    screen_pos.y + settings.offset,
-                );
+                // Below-right of the drawn disc, whatever its size
+                let radius_px = radius.0 / camera_state.world_per_px.max(f32::EPSILON);
+                let offset =
+                    (radius_px * std::f32::consts::FRAC_1_SQRT_2 + 4.0).max(settings.offset * 0.6);
+                let label_pos = egui::pos2(screen_pos.x + offset, screen_pos.y + offset);
 
                 // Draw text with shadow for readability
                 let text = &body.name;

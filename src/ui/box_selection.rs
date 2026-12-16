@@ -1,7 +1,7 @@
 //! Box selection - drag to select asteroids within a rectangle.
 //!
-//! Click and drag on empty space to draw a selection box.
-//! All asteroids within the box will be considered for selection.
+//! Shift + drag to draw a selection box; the asteroid nearest its centre is
+//! selected. (A plain drag on empty space pans the camera.)
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -99,6 +99,7 @@ pub fn find_asteroids_in_region<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn box_selection_input(
     mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
     window_query: Query<&Window, With<PrimaryWindow>>,
     camera_query: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     mut box_state: ResMut<BoxSelectionState>,
@@ -135,22 +136,18 @@ pub fn box_selection_input(
         .unwrap_or(Vec2::ZERO);
 
     // Start box selection on left mouse button press (only if not over UI)
-    if mouse.just_pressed(MouseButton::Left) && !box_state.active {
+    if mouse.just_pressed(MouseButton::Left)
+        && !box_state.active
+        && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+    {
         // Don't start if egui wants the pointer
         if let Ok(ctx) = contexts.ctx_mut()
-            && ctx.egui_wants_pointer_input()
+            && crate::ui::pointer_over_ui(ctx)
         {
             return;
         }
 
-        // Check if clicking on empty space (not on an asteroid)
-        let click_on_asteroid = asteroids.iter().any(|(_, transform, visual)| {
-            let asteroid_pos = transform.translation.truncate();
-            let distance = (asteroid_pos - cursor_world).length();
-            distance < visual.render_radius * 2.0 // Give some margin for clicking
-        });
-
-        if !click_on_asteroid {
+        {
             // Start box selection
             box_state.active = true;
             box_state.start_screen = cursor_screen;

@@ -37,7 +37,10 @@ mod colors {
 /// Resource for help tooltip visibility.
 #[derive(Resource, Default)]
 pub struct HelpTooltipState {
+    /// Shown this frame (pinned, or the help button is hovered).
     pub visible: bool,
+    /// Pinned open by a click on the help button.
+    pub pinned: bool,
 }
 
 /// System that renders the unified dock at the bottom.
@@ -61,7 +64,7 @@ pub fn dock_system(
 
     let dock_height = 56.0;
 
-    egui::Panel::bottom("dock")
+    let panel = egui::Panel::bottom("dock")
         .exact_size(dock_height)
         .frame(
             egui::Frame::NONE
@@ -111,7 +114,6 @@ pub fn dock_system(
                     [DATE_WIDTH, DOCK_BUTTON_SIZE],
                     egui::Label::new(
                         egui::RichText::new(display_str)
-                            .monospace()
                             .size(14.0)
                             .color(date_color),
                     ),
@@ -127,13 +129,18 @@ pub fn dock_system(
                 ui.separator();
                 ui.add_space(12.0);
 
-                // ===== Speed Buttons (inline, no nested horizontal) =====
-                let speeds = [1.0, 10.0, 100.0, 1000.0];
-                let labels = ["1x", "10x", "100x", "1000x"];
+                // ===== Speed Buttons (simulated days per real second) =====
+                let speeds = crate::input::TIME_SCALE_STEPS;
+                let labels = ["1 d/s", "10 d/s", "100 d/s", "1000 d/s"];
                 let current_speed_index = speeds
                     .iter()
                     .position(|&s| (sim_time.scale - s).abs() < 0.01);
 
+                ui.label(
+                    egui::RichText::new("Speed")
+                        .size(12.0)
+                        .color(colors::SPEED_INACTIVE),
+                );
                 for (i, (&speed, label)) in speeds.iter().zip(labels.iter()).enumerate() {
                     let is_active = current_speed_index == Some(i);
                     let color = if is_active {
@@ -148,11 +155,25 @@ pub fn dock_system(
                             [SPEED_BUTTON_WIDTH, DOCK_BUTTON_SIZE],
                             egui::Button::new(text).frame(false),
                         )
-                        .on_hover_text(format!("{}x speed (press {})", speed as i32, i + 1))
+                        .on_hover_text(format!(
+                            "{} simulated day{} per second (key {}; [ and ] step)",
+                            speed as i32,
+                            if speed == 1.0 { "" } else { "s" },
+                            i + 1
+                        ))
                         .clicked()
                     {
                         sim_time.scale = speed;
                     }
+                }
+                // A scenario may run at a speed that isn't a preset: show it.
+                if current_speed_index.is_none() {
+                    ui.label(
+                        egui::RichText::new(format!("{} d/s", format_scale(sim_time.scale)))
+                            .size(14.0)
+                            .strong()
+                            .color(colors::SPEED_ACTIVE),
+                    );
                 }
 
                 ui.add_space(12.0);
@@ -173,7 +194,7 @@ pub fn dock_system(
                         )
                         .frame(false),
                     )
-                    .on_hover_text("Click to change scenario")
+                    .on_hover_text("Change scenario (M)")
                     .clicked()
                 {
                     drawer_state.open = !drawer_state.open;
@@ -253,14 +274,19 @@ pub fn dock_system(
                     colors::TEXT // Use primary text color, not disabled grey
                 };
                 let add_tooltip = if placement_mode.active {
-                    "Click on viewport to place (Right-click to cancel)"
+                    "Click in space to place it, aimed at Earth (Esc or right-click cancels)"
                 } else {
-                    "Add asteroid"
+                    "Add an asteroid aimed at Earth"
+                };
+                let add_text = if placement_mode.active {
+                    "Click to place…"
+                } else {
+                    "Asteroid"
                 };
                 if ui
-                    .add_sized(
-                        [DOCK_BUTTON_SIZE, DOCK_BUTTON_SIZE],
-                        egui::Button::new(icons::icon_colored(icons::ADD, 14.0, add_color)),
+                    .add(
+                        egui::Button::new(icons::icon_text(icons::ADD, add_text, 14.0, add_color))
+                            .min_size(egui::vec2(DOCK_BUTTON_SIZE, DOCK_BUTTON_SIZE)),
                     )
                     .on_hover_text(add_tooltip)
                     .clicked()
@@ -270,17 +296,16 @@ pub fn dock_system(
 
                 // ===== Right-aligned buttons =====
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Help button
+                    // Help button: hover previews, click pins
                     let help_response = ui.add_sized(
                         [DOCK_BUTTON_SIZE, DOCK_BUTTON_SIZE],
-                        egui::Button::new(icons::icon(icons::HELP, 18.0)),
+                        egui::Button::new(icons::icon(icons::HELP, 18.0))
+                            .selected(help_state.pinned),
                     );
-                    if help_response.hovered() || help_state.visible {
-                        help_state.visible = help_response.hovered();
-                    }
                     if help_response.clicked() {
-                        help_state.visible = !help_state.visible;
+                        help_state.pinned = !help_state.pinned;
                     }
+                    help_state.visible = help_state.pinned || help_response.hovered();
 
                     // Scenarios button
                     let scenarios_icon_str = if drawer_state.open {
@@ -293,7 +318,7 @@ pub fn dock_system(
                             [DOCK_BUTTON_SIZE, DOCK_BUTTON_SIZE],
                             egui::Button::new(icons::icon(scenarios_icon_str, 18.0)),
                         )
-                        .on_hover_text("Scenarios (Esc)")
+                        .on_hover_text("Scenarios (M)")
                         .clicked()
                     {
                         drawer_state.open = !drawer_state.open;
@@ -314,6 +339,8 @@ pub fn dock_system(
             });
         });
 
+    super::block_pointer(ctx, "dock", panel.response.rect);
+
     // Render help tooltip if visible
     if help_state.visible {
         render_help_overlay(ctx);
@@ -324,15 +351,15 @@ pub fn dock_system(
 const DOCK_BUTTON_SIZE: f32 = 32.0;
 /// Fixed width for date display to prevent layout jumping.
 /// Extended to accommodate "(Est.)" suffix when beyond table coverage.
-const DATE_WIDTH: f32 = 160.0;
+const DATE_WIDTH: f32 = 190.0;
 /// Width for speed buttons.
-const SPEED_BUTTON_WIDTH: f32 = 44.0;
+const SPEED_BUTTON_WIDTH: f32 = 60.0;
 /// Width for scenario name.
 const SCENARIO_NAME_WIDTH: f32 = 160.0;
 
 /// Render the help overlay showing keyboard shortcuts.
 fn render_help_overlay(ctx: &egui::Context) {
-    egui::Window::new("Keyboard Shortcuts")
+    egui::Window::new("Controls")
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-70.0, -70.0))
@@ -349,12 +376,19 @@ fn render_help_overlay(ctx: &egui::Context) {
             ui.spacing_mut().item_spacing.y = 6.0;
 
             let shortcuts = [
+                ("Drag arrow tip", "Change an asteroid's velocity"),
+                ("Drag asteroid", "Move it"),
+                ("Right-click asteroid", "Deflection menu"),
+                ("Drag empty space", "Pan (also middle-drag, arrows/WASD)"),
+                ("Scroll, +/-", "Zoom at the cursor"),
+                ("Double-click, F", "Follow a body (pan to stop)"),
+                ("Shift+drag", "Box-select an asteroid"),
                 ("Space", "Play/Pause"),
-                ("1-4", "Set speed (1x/10x/100x/1000x)"),
+                ("1-4, [ ]", "Speed: 1/10/100/1000 days per second"),
                 ("R", "Reset scenario"),
-                ("Esc", "Open scenarios"),
+                ("M", "Scenarios"),
                 ("Del", "Delete selected asteroid"),
-                ("+/-", "Zoom in/out"),
+                ("Esc", "Close menu / deselect"),
             ];
 
             egui::Grid::new("shortcuts_grid")
@@ -362,7 +396,7 @@ fn render_help_overlay(ctx: &egui::Context) {
                 .spacing([20.0, 6.0])
                 .show(ui, |ui| {
                     for (key, action) in shortcuts {
-                        ui.label(egui::RichText::new(key).strong().monospace().size(14.0));
+                        ui.label(egui::RichText::new(key).strong().size(14.0));
                         ui.label(egui::RichText::new(action).size(14.0));
                         ui.end_row();
                     }
@@ -379,19 +413,47 @@ fn render_help_overlay(ctx: &egui::Context) {
         });
 }
 
-/// Format J2000 seconds as a human-readable date (e.g., "Jan 15, 2026").
-fn format_date_human(j2000_seconds: f64) -> String {
+/// Format a time scale for display ("50", "0.5").
+fn format_scale(scale: f64) -> String {
+    if scale >= 1.0 && scale.fract().abs() < 1e-9 {
+        format!("{}", scale as i64)
+    } else {
+        format!("{:.2}", scale)
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
+/// Format J2000 seconds as a human-readable date and time
+/// (e.g., "15 Jan 2026 · 14:05").
+pub(crate) fn format_date_human(j2000_seconds: f64) -> String {
     const J2000_UNIX: f64 = 946_728_000.0;
     let unix_secs = J2000_UNIX + j2000_seconds;
     let days_since_epoch = (unix_secs / 86400.0).floor() as i64;
     let (year, month, day) = days_to_ymd(days_since_epoch);
+    let secs_of_day = unix_secs - days_since_epoch as f64 * 86400.0;
+    let minutes = (secs_of_day / 60.0).floor() as i64;
 
     let month_names = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
 
     let month_name = month_names.get((month - 1) as usize).unwrap_or(&"???");
-    format!("{} {}, {}", month_name, day, year)
+    format!(
+        "{} {} {} · {:02}:{:02}",
+        day,
+        month_name,
+        year,
+        minutes / 60,
+        minutes % 60
+    )
+}
+
+/// Format J2000 seconds as a short date ("16 Mar 2027").
+pub(crate) fn format_date_short(j2000_seconds: f64) -> String {
+    let full = format_date_human(j2000_seconds);
+    full.split(" · ").next().unwrap_or(&full).to_string()
 }
 
 /// Convert days since Unix epoch to (year, month, day).

@@ -34,6 +34,9 @@ pub fn sync_celestial_positions(
     }
 }
 
+/// On-screen radius (logical px) of an asteroid's disc.
+pub const ASTEROID_RADIUS_PX: f32 = 5.0;
+
 /// Sync asteroid render positions from BodyState physics data.
 ///
 /// Unlike celestial bodies which read from ephemeris, asteroids have their
@@ -43,13 +46,8 @@ pub fn sync_asteroid_positions(
     mut query: Query<(&mut Transform, &BodyState, &AsteroidVisual), With<Asteroid>>,
     camera: Res<CameraState>,
 ) {
-    // Target screen-space size: asteroids appear as ~0.8% of viewport height
-    // This keeps them visible as markers without dominating the view
-    const TARGET_SCREEN_FRACTION: f32 = 0.008;
-    const VIEWPORT_HEIGHT: f32 = 20.0; // Scaling reference (not camera viewport)
-
-    let viewport_size = VIEWPORT_HEIGHT * camera.zoom;
-    let target_size = viewport_size * TARGET_SCREEN_FRACTION;
+    // Asteroids are markers: a constant on-screen radius at any zoom.
+    let target_radius = camera.px(ASTEROID_RADIUS_PX);
 
     for (mut transform, body_state, visual) in query.iter_mut() {
         // Convert f64 meters to f32 render units
@@ -60,8 +58,6 @@ pub fn sync_asteroid_positions(
 
         // Scale asteroid to maintain constant screen-space size
         // This makes them work like UI markers rather than physical objects
-        let base_size = visual.render_radius;
-        let scale = (target_size / base_size).clamp(0.1, 10.0);
-        transform.scale = Vec3::splat(scale);
+        transform.scale = Vec3::splat(target_radius / visual.render_radius.max(f32::EPSILON));
     }
 }

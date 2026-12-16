@@ -152,7 +152,10 @@ fn handle_load_scenario_event(
     mut current_scenario: ResMut<CurrentScenario>,
     mut prediction_state: ResMut<PredictionState>,
     mut selected_body: ResMut<SelectedBody>,
-    mut camera_query: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
+    (mut camera_query, mut camera_focus): (
+        Query<(&mut Transform, &mut Projection), With<MainCamera>>,
+        ResMut<crate::camera::CameraFocus>,
+    ),
     asteroids: Query<Entity, With<Asteroid>>,
     trajectory_query: Query<Entity, With<TrajectoryPath>>,
     ephemeris: Res<Ephemeris>,
@@ -189,8 +192,11 @@ fn handle_load_scenario_event(
         if let Some(start_time) = scenario.start_time {
             sim_time.current = start_time;
             sim_time.initial = start_time;
+        } else if scenario.id == current_scenario.id {
+            // Reloading (Reset / R) rewinds to when this scenario started.
+            sim_time.current = sim_time.initial;
         } else {
-            // Keep current time but update initial
+            // A different scenario starts at the current date.
             sim_time.initial = sim_time.current;
         }
         sim_time.scale = scenario.time_scale;
@@ -216,7 +222,9 @@ fn handle_load_scenario_event(
         // 8. Update current scenario resource
         current_scenario.id = scenario.id;
 
-        // 9. Position camera
+        // 9. Position camera (dropping any follow or glide in progress)
+        camera_focus.follow = None;
+        camera_focus.target_position = None;
         if let Ok((mut transform, mut projection)) = camera_query.single_mut() {
             let target_pos = match &scenario.camera_target {
                 CameraTarget::Sun => DVec2::ZERO,

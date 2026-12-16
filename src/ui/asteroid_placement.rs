@@ -30,6 +30,7 @@ pub fn handle_asteroid_placement(
     mut materials: ResMut<Assets<StandardMaterial>>,
     ephemeris: Res<Ephemeris>,
     sim_time: Res<SimulationTime>,
+    mut selected: ResMut<crate::render::SelectedBody>,
     mut contexts: EguiContexts,
 ) {
     // Only process when placement mode is active
@@ -39,7 +40,7 @@ pub fn handle_asteroid_placement(
 
     // Don't interact if egui wants the pointer
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.egui_wants_pointer_input()
+        && crate::ui::pointer_over_ui(ctx)
     {
         return;
     }
@@ -81,7 +82,7 @@ pub fn handle_asteroid_placement(
         // Spawn the asteroid with default mass (user can adjust via mass editor)
         // 3e10 kg = ~300m rocky asteroid, matches deflection parameter tuning
         let default_mass = 3e10;
-        spawn_asteroid_at_position(
+        let entity = spawn_asteroid_at_position(
             &mut commands,
             &mut meshes,
             &mut materials,
@@ -91,11 +92,14 @@ pub fn handle_asteroid_placement(
             default_mass,
         );
 
+        // Select the new asteroid so its card and arrow appear
+        selected.body = Some(crate::types::SelectableBody::Asteroid(entity));
+
         // Exit placement mode after placing
         placement_mode.active = false;
     }
 
-    // Cancel placement mode with right-click or escape
+    // Cancel placement mode with right-click (Esc: see scenario_drawer_keyboard)
     if mouse.just_pressed(MouseButton::Right) {
         placement_mode.active = false;
     }

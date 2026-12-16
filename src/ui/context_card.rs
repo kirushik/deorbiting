@@ -7,19 +7,21 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 
 use crate::asteroid::{Asteroid, AsteroidName};
-use crate::camera::{MainCamera, RENDER_SCALE};
 use crate::collision::CollisionState;
 use crate::continuous::{
     ContinuousDeflector, ContinuousDeflectorState, LaunchContinuousDeflectorEvent,
 };
 use crate::ephemeris::{CelestialBodyData, CelestialBodyId, Ephemeris, get_trivia};
-use crate::interceptor::LaunchInterceptorEvent;
+use crate::interceptor::{
+    DeflectionPayload, Interceptor, InterceptorState, LaunchInterceptorEvent,
+};
+use crate::outcome::TrajectoryOutcome;
 use crate::physics::IntegratorStates;
+use crate::prediction::TrajectoryPath;
 use crate::prediction::{PredictionState, mark_asteroid_changed};
 use crate::render::{CelestialBody, SelectedBody};
 use crate::types::{AU_TO_METERS, BodyState, SECONDS_PER_DAY, SelectableBody, SimulationTime};
 
-use super::RadialMenuState;
 use super::deflection_helpers::{
     ALL_METHODS, DeflectionMethod, apply_deflection, calculate_flight_time_from_earth,
 };
@@ -33,14 +35,18 @@ mod colors {
     pub const DANGER: Color32 = Color32::from_rgb(224, 85, 85);
     pub const SUCCESS: Color32 = Color32::from_rgb(85, 176, 85);
     pub const SECONDARY: Color32 = Color32::from_rgb(180, 180, 190);
+    pub const HINT: Color32 = Color32::from_rgb(150, 150, 165);
+    pub const INFO: Color32 = Color32::from_rgb(110, 170, 235);
 }
 
-/// Card dimensions for positioning calculations.
-pub const CARD_WIDTH: f32 = 200.0;
-pub const CARD_HEIGHT: f32 = 180.0; // Approximate height
-pub const CARD_MARGIN: f32 = 30.0; // Distance from object (per UI_GUIDELINES.md)
-pub const DOCK_HEIGHT: f32 = 56.0;
-pub const VELOCITY_ARROW_LENGTH: f32 = 35.0; // Approximate max arrow length to avoid
+/// Card width (logical px).
+pub const CARD_WIDTH: f32 = 250.0;
+/// Gap between the card and the screen's right edge / top banner.
+const CARD_MARGIN: f32 = 12.0;
+/// Space kept free at the top for outcome banners.
+const BANNER_CLEARANCE: f32 = 56.0;
+/// Assumed bulk density for the size estimate (rocky asteroid, kg/m³).
+const ASTEROID_DENSITY: f64 = 2000.0;
 
 // Physical constants for formatting
 const EARTH_MASS: f64 = 5.972e24; // kg
@@ -77,186 +83,139 @@ fn format_period(days: f64) -> String {
     }
 }
 
-/// Check if a point is inside a rectangle defined by corners.
-#[inline]
-fn point_in_rect(x: f32, y: f32, left: f32, top: f32, right: f32, bottom: f32) -> bool {
-    x >= left && x <= right && y >= top && y <= bottom
+/// Format a mass in kg in scientific notation ("3.0×10¹⁰ kg").
+pub fn format_mass_sci(mass_kg: f64) -> String {
+    if mass_kg <= 0.0 || !mass_kg.is_finite() {
+        return "0 kg".into();
+    }
+    let exponent = mass_kg.log10().floor() as i32;
+    let mantissa = mass_kg / 10f64.powi(exponent);
+    format!("{:.1}×10{} kg", mantissa, superscript(exponent))
 }
 
-/// Calculate velocity arrow overlap penalty for a card position.
-///
-/// Returns a score reduction based on whether the velocity arrow overlaps
-/// the card, and a bonus if the card is on the opposite side from velocity.
-fn velocity_arrow_overlap_penalty(
-    vel_dir: Vec2,
-    screen_pos: Vec2,
-    card_left: f32,
-    card_top: f32,
-) -> f32 {
-    let card_right = card_left + CARD_WIDTH;
-    let card_bottom = card_top + CARD_HEIGHT;
-
-    // Arrow endpoint and midpoint
-    let arrow_end_x = screen_pos.x + vel_dir.x * VELOCITY_ARROW_LENGTH;
-    let arrow_end_y = screen_pos.y + vel_dir.y * VELOCITY_ARROW_LENGTH;
-    let arrow_mid_x = screen_pos.x + vel_dir.x * VELOCITY_ARROW_LENGTH * 0.5;
-    let arrow_mid_y = screen_pos.y + vel_dir.y * VELOCITY_ARROW_LENGTH * 0.5;
-
-    let mut penalty = 0.0;
-
-    // Endpoint overlap is heavy penalty (blocks drag handle)
-    if point_in_rect(arrow_end_x, arrow_end_y, card_left, card_top, card_right, card_bottom) {
-        penalty += 80.0;
-    }
-
-    // Midpoint overlap is medium penalty
-    if point_in_rect(arrow_mid_x, arrow_mid_y, card_left, card_top, card_right, card_bottom) {
-        penalty += 40.0;
-    }
-
-    // Bonus for card on opposite side from velocity
-    let card_center_x = card_left + CARD_WIDTH / 2.0;
-    let card_center_y = card_top + CARD_HEIGHT / 2.0;
-    let to_card_x = card_center_x - screen_pos.x;
-    let to_card_y = card_center_y - screen_pos.y;
-    let dot = to_card_x * vel_dir.x + to_card_y * vel_dir.y;
-    if dot < 0.0 {
-        penalty -= 20.0; // Negative penalty = bonus
-    }
-
-    penalty
+/// Parse a mass typed as "3e10", "3.0×10^10", "3.0×10¹⁰" (kg).
+fn parse_mass(text: &str) -> Option<f64> {
+    let normal: String = text
+        .trim()
+        .trim_end_matches("kg")
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '⁰' => '0',
+            '¹' => '1',
+            '²' => '2',
+            '³' => '3',
+            '⁴' => '4',
+            '⁵' => '5',
+            '⁶' => '6',
+            '⁷' => '7',
+            '⁸' => '8',
+            '⁹' => '9',
+            '⁻' => '-',
+            c => c,
+        })
+        .collect();
+    let normal = normal
+        .replace("×10^", "e")
+        .replace("x10^", "e")
+        .replace("×10", "e");
+    normal.parse::<f64>().ok().filter(|m| *m > 0.0)
 }
 
-/// Score a candidate card position based on screen bounds and velocity.
-///
-/// Higher scores are better. Base score is 100, with penalties for:
-/// - Going off-screen (2x the overlap distance)
-/// - Overlapping dock area (3x the overlap distance)
-/// - Overlapping velocity arrow
-///
-/// And bonuses for:
-/// - Being on the right side (reading direction)
-/// - Being opposite the velocity direction
-fn score_card_position(
-    card_left: f32,
-    card_top: f32,
-    offset_x: f32,
-    screen_left: f32,
-    screen_right: f32,
-    screen_top: f32,
-    usable_bottom: f32,
-    velocity_dir: Option<Vec2>,
-    screen_pos: Vec2,
-) -> f32 {
-    let card_right = card_left + CARD_WIDTH;
-    let card_bottom = card_top + CARD_HEIGHT;
-    let mut score: f32 = 100.0;
-
-    // Off-screen penalties
-    if card_left < screen_left {
-        score -= (screen_left - card_left) * 2.0;
-    }
-    if card_right > screen_right {
-        score -= (card_right - screen_right) * 2.0;
-    }
-    if card_top < screen_top {
-        score -= (screen_top - card_top) * 2.0;
-    }
-    if card_bottom > usable_bottom {
-        score -= (card_bottom - usable_bottom) * 3.0;
-    }
-
-    // Velocity arrow overlap
-    if let Some(vel_dir) = velocity_dir {
-        score -= velocity_arrow_overlap_penalty(vel_dir, screen_pos, card_left, card_top);
-    }
-
-    // Right side preference
-    if offset_x > 0.0 {
-        score += 5.0;
-    }
-
-    score
+/// Integer as Unicode superscript digits.
+fn superscript(n: i32) -> String {
+    n.to_string()
+        .chars()
+        .map(|c| match c {
+            '-' => '⁻',
+            '0' => '⁰',
+            '1' => '¹',
+            '2' => '²',
+            '3' => '³',
+            '4' => '⁴',
+            '5' => '⁵',
+            '6' => '⁶',
+            '7' => '⁷',
+            '8' => '⁸',
+            _ => '⁹',
+        })
+        .collect()
 }
 
-/// 8-position label placement algorithm.
-/// Tries 8 candidate positions around the object and picks the best one.
-/// Based on cartographic label placement principles.
-///
-/// `screen` is the viewport rectangle (`ctx.viewport_rect()`); taking it
-/// instead of the context keeps this a pure function, tested in
-/// `tests/ui_logic.rs`.
-pub fn smart_card_position(
-    screen: egui::Rect,
-    screen_pos: Vec2,
-    velocity_dir: Option<Vec2>,
-) -> egui::Pos2 {
-    let usable_bottom = screen.bottom() - DOCK_HEIGHT - 10.0;
-
-    // Define 8 candidate positions: E, NE, N, NW, W, SW, S, SE
-    // Each is (offset_x, offset_y) from screen_pos to card's top-left corner
-    let candidates: [(f32, f32); 8] = [
-        (CARD_MARGIN, -CARD_HEIGHT / 2.0),                    // E
-        (CARD_MARGIN, -CARD_HEIGHT - CARD_MARGIN),            // NE
-        (-CARD_WIDTH / 2.0, -CARD_HEIGHT - CARD_MARGIN),      // N
-        (-CARD_WIDTH - CARD_MARGIN, -CARD_HEIGHT - CARD_MARGIN), // NW
-        (-CARD_WIDTH - CARD_MARGIN, -CARD_HEIGHT / 2.0),      // W
-        (-CARD_WIDTH - CARD_MARGIN, CARD_MARGIN),             // SW
-        (-CARD_WIDTH / 2.0, CARD_MARGIN),                     // S
-        (CARD_MARGIN, CARD_MARGIN),                           // SE
-    ];
-
-    let mut best_score = f32::MIN;
-    let mut best_pos = egui::pos2(screen_pos.x + CARD_MARGIN, screen_pos.y - CARD_HEIGHT / 2.0);
-
-    for (offset_x, offset_y) in candidates {
-        let card_left = screen_pos.x + offset_x;
-        let card_top = screen_pos.y + offset_y;
-
-        let score = score_card_position(
-            card_left,
-            card_top,
-            offset_x,
-            screen.left(),
-            screen.right(),
-            screen.top(),
-            usable_bottom,
-            velocity_dir,
-            screen_pos,
-        );
-
-        if score > best_score {
-            best_score = score;
-            best_pos = egui::pos2(card_left, card_top);
-        }
-    }
-
-    // Final clamp to ensure card stays on screen
-    let final_x = best_pos
-        .x
-        .clamp(screen.left() + 5.0, screen.right() - CARD_WIDTH - 5.0);
-    let final_y = best_pos
-        .y
-        .clamp(screen.top() + 5.0, usable_bottom - CARD_HEIGHT);
-
-    egui::pos2(final_x, final_y)
+/// Diameter (m) of a sphere of `mass_kg` at [`ASTEROID_DENSITY`].
+pub fn asteroid_diameter_m(mass_kg: f64) -> f64 {
+    (6.0 * mass_kg / (std::f64::consts::PI * ASTEROID_DENSITY)).cbrt()
 }
 
-/// System to render the context card near selected objects.
+/// Format a length in m/km for the size estimate.
+fn format_size(m: f64) -> String {
+    if m >= 1000.0 {
+        format!("{:.1} km", m / 1000.0)
+    } else {
+        format!("{:.0} m", m)
+    }
+}
+
+/// Format a distance in metres as km / million km / AU.
+pub fn format_distance(m: f64) -> String {
+    let km = m / 1000.0;
+    if m >= 0.1 * AU_TO_METERS {
+        format!("{:.2} AU", m / AU_TO_METERS)
+    } else if km >= 1e6 {
+        format!("{:.1} M km", km / 1e6)
+    } else {
+        format!("{:.0} km", km)
+    }
+}
+
+/// Format a duration in seconds as days (or hours when short).
+pub fn format_duration(seconds: f64) -> String {
+    let days = seconds / SECONDS_PER_DAY;
+    if days >= 2.0 {
+        format!("{:.0} days", days)
+    } else {
+        format!("{:.0} hours", seconds / 3600.0)
+    }
+}
+
+/// Window for the selection card, docked at the top right.
+fn card_window(id: &'static str) -> egui::Window<'static> {
+    egui::Window::new(id)
+        .title_bar(false)
+        .resizable(false)
+        .collapsible(false)
+        .movable(false)
+        .anchor(
+            egui::Align2::RIGHT_TOP,
+            egui::vec2(-CARD_MARGIN, BANNER_CLEARANCE),
+        )
+        .frame(
+            egui::Frame::NONE
+                .fill(colors::CARD_BG)
+                .inner_margin(12.0)
+                .stroke(egui::Stroke::new(1.0_f32, colors::CARD_BORDER))
+                .corner_radius(6.0),
+        )
+}
+
+/// System to render the selection card (docked top right).
 #[allow(clippy::too_many_arguments)]
 pub fn context_card_system(
     mut commands: Commands,
     mut contexts: EguiContexts,
     mut selected: ResMut<SelectedBody>,
     collision_state: Res<CollisionState>,
-    camera_query: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     celestial_bodies: Query<(Entity, &CelestialBody)>,
-    mut asteroids: Query<(Entity, &AsteroidName, &mut BodyState, &Transform), With<Asteroid>>,
-    deflectors: Query<&ContinuousDeflector>,
+    mut asteroids: Query<(Entity, &AsteroidName, &mut BodyState), With<Asteroid>>,
+    (deflectors, interceptors, trajectories): (
+        Query<&ContinuousDeflector>,
+        Query<&Interceptor>,
+        Query<&TrajectoryPath>,
+    ),
     ephemeris: Res<Ephemeris>,
     sim_time: Res<SimulationTime>,
+    closest: Res<super::trajectory_markers::SelectedClosestApproach>,
     mut integrator_states: ResMut<IntegratorStates>,
-    mut radial_menu_state: ResMut<RadialMenuState>,
     mut prediction_state: ResMut<PredictionState>,
     mut launch_events: MessageWriter<LaunchInterceptorEvent>,
     mut continuous_launch_events: MessageWriter<LaunchContinuousDeflectorEvent>,
@@ -265,41 +224,17 @@ pub fn context_card_system(
         return;
     };
 
-    let Ok((camera, camera_transform)) = camera_query.single() else {
-        return;
-    };
-
     match selected.body {
         Some(SelectableBody::Celestial(entity)) => {
-            if let Ok((_, body)) = celestial_bodies.get(entity) {
-                // Get body position and velocity
-                if let Some(pos) = ephemeris.get_position_by_id(body.id, sim_time.current) {
-                    let render_pos =
-                        Vec2::new((pos.x * RENDER_SCALE) as f32, (pos.y * RENDER_SCALE) as f32);
-
-                    if let Ok(screen_pos) =
-                        camera.world_to_viewport(camera_transform, render_pos.extend(0.0))
-                    {
-                        // Get body data and velocity for enhanced card
-                        let body_data = ephemeris.get_body_data_by_id(body.id);
-                        let velocity = ephemeris
-                            .get_velocity_by_id(body.id, sim_time.current)
-                            .map(|v| v.length())
-                            .unwrap_or(0.0);
-
-                        if let Some(data) = body_data {
-                            render_celestial_card(
-                                ctx,
-                                body,
-                                data,
-                                pos.length(),
-                                velocity,
-                                screen_pos,
-                                None,
-                            );
-                        }
-                    }
-                }
+            if let Ok((_, body)) = celestial_bodies.get(entity)
+                && let Some(pos) = ephemeris.get_position_by_id(body.id, sim_time.current)
+                && let Some(data) = ephemeris.get_body_data_by_id(body.id)
+            {
+                let velocity = ephemeris
+                    .get_velocity_by_id(body.id, sim_time.current)
+                    .map(|v| v.length())
+                    .unwrap_or(0.0);
+                render_celestial_card(ctx, body, data, pos.length(), velocity);
             }
         }
         Some(SelectableBody::Asteroid(entity)) => {
@@ -307,74 +242,139 @@ pub fn context_card_system(
             if collision_state.is_colliding(entity) {
                 return;
             }
-            if let Ok((_, name, mut body_state, transform)) = asteroids.get_mut(entity) {
-                let render_pos = transform.translation.truncate();
+            let Ok((_, name, mut body_state)) = asteroids.get_mut(entity) else {
+                // Despawned (impact, split, delete): drop the stale selection.
+                selected.body = None;
+                return;
+            };
 
-                if let Ok(screen_pos) =
-                    camera.world_to_viewport(camera_transform, render_pos.extend(0.0))
-                {
-                    // Check for active deflector on this asteroid
-                    let active_deflector = deflectors.iter().find(|d| {
-                        d.target == entity
-                            && (d.is_operating()
-                                || matches!(d.state, ContinuousDeflectorState::EnRoute { .. }))
-                    });
+            let earth_pos = ephemeris
+                .get_position_by_id(CelestialBodyId::Earth, sim_time.current)
+                .unwrap_or(bevy::math::DVec2::new(AU_TO_METERS, 0.0));
+            let flight_time_seconds = calculate_flight_time_from_earth(body_state.pos, earth_pos);
 
-                    // Get velocity direction for smart card positioning
-                    let vel_dir = if body_state.vel.length() > 1.0 {
-                        let normalized = body_state.vel.normalize();
-                        Some(Vec2::new(normalized.x as f32, normalized.y as f32))
-                    } else {
-                        None
-                    };
+            let missions = collect_missions(entity, &deflectors, &interceptors, sim_time.current);
+            let outcome = trajectories.get(entity).ok().map(|t| &t.outcome);
 
-                    // Calculate flight time from Earth
-                    let earth_pos = ephemeris
-                        .get_position_by_id(CelestialBodyId::Earth, sim_time.current)
-                        .unwrap_or(bevy::math::DVec2::new(AU_TO_METERS, 0.0));
-                    let flight_time_seconds =
-                        calculate_flight_time_from_earth(body_state.pos, earth_pos);
-                    let flight_time_days = flight_time_seconds / SECONDS_PER_DAY;
+            let earth_distance = (body_state.pos - earth_pos).length();
+            let result = render_asteroid_card(
+                ctx,
+                &name.0,
+                &mut body_state,
+                earth_distance,
+                outcome,
+                closest.value,
+                sim_time.current,
+                &missions,
+                flight_time_seconds,
+            );
 
-                    let result = render_asteroid_card(
-                        ctx,
-                        &name.0,
-                        &mut body_state,
-                        screen_pos,
-                        active_deflector,
-                        vel_dir,
-                        flight_time_days,
-                    );
+            if result.mass_changed {
+                mark_asteroid_changed(&mut prediction_state, entity);
+            }
 
-                    if result.mass_changed {
-                        mark_asteroid_changed(&mut prediction_state, entity);
-                    }
+            if result.delete_clicked {
+                commands.entity(entity).despawn();
+                integrator_states.remove(entity);
+                selected.body = None;
+            }
 
-                    if result.delete_clicked {
-                        commands.entity(entity).despawn();
-                        integrator_states.remove(entity);
-                        selected.body = None;
-                    }
-
-                    // Handle deflection method selection
-                    if let Some(method) = result.selected_method {
-                        apply_deflection(
-                            entity,
-                            method,
-                            &body_state,
-                            flight_time_seconds,
-                            &mut launch_events,
-                            &mut continuous_launch_events,
-                        );
-                        // Also set radial menu state for right-click access
-                        radial_menu_state.target = Some(entity);
-                        radial_menu_state.position = screen_pos;
-                    }
-                }
+            if let Some(method) = result.selected_method {
+                apply_deflection(
+                    entity,
+                    method,
+                    &body_state,
+                    flight_time_seconds,
+                    &mut launch_events,
+                    &mut continuous_launch_events,
+                );
             }
         }
         None => {}
     }
+}
+
+/// A deflection mission aimed at the selected asteroid, for the card.
+struct MissionLine {
+    icon: &'static str,
+    name: &'static str,
+    status: String,
+    color: egui::Color32,
+    /// Fuel left (0–1), for operating ion beams.
+    fuel: Option<f32>,
+}
+
+/// Missions (interceptors in flight, continuous deflectors) targeting `entity`.
+fn collect_missions(
+    entity: Entity,
+    deflectors: &Query<&ContinuousDeflector>,
+    interceptors: &Query<&Interceptor>,
+    now: f64,
+) -> Vec<MissionLine> {
+    let mut lines = Vec::new();
+
+    for interceptor in interceptors.iter() {
+        if interceptor.target != entity || interceptor.state != InterceptorState::InFlight {
+            continue;
+        }
+        let method = match interceptor.payload {
+            DeflectionPayload::Kinetic { .. } => DeflectionMethod::Kinetic,
+            DeflectionPayload::Nuclear { .. } => DeflectionMethod::Nuclear,
+            DeflectionPayload::NuclearSplit { .. } => DeflectionMethod::NuclearSplit,
+        };
+        lines.push(MissionLine {
+            icon: method.icon(),
+            name: method.name(),
+            status: format!(
+                "arrives in {}",
+                format_duration((interceptor.arrival_time - now).max(0.0))
+            ),
+            color: colors::SECONDARY,
+            fuel: None,
+        });
+    }
+
+    for deflector in deflectors.iter().filter(|d| d.target == entity) {
+        let (icon, name) = deflector_display(&deflector.payload);
+        let (status, color, fuel) = match &deflector.state {
+            ContinuousDeflectorState::EnRoute { arrival_time } => (
+                format!(
+                    "arrives in {}",
+                    format_duration((arrival_time - now).max(0.0))
+                ),
+                colors::SECONDARY,
+                None,
+            ),
+            ContinuousDeflectorState::Operating {
+                fuel_consumed,
+                accumulated_delta_v,
+                ..
+            } => (
+                format!("pushing · Δv {:.1} mm/s", accumulated_delta_v * 1000.0),
+                colors::SUCCESS,
+                deflector
+                    .payload
+                    .initial_fuel()
+                    .map(|f| ((f - fuel_consumed).max(0.0) / f) as f32),
+            ),
+            ContinuousDeflectorState::FuelDepleted { total_delta_v, .. }
+            | ContinuousDeflectorState::Complete { total_delta_v, .. } => (
+                format!("done · Δv {:.1} mm/s", total_delta_v * 1000.0),
+                colors::SECONDARY,
+                None,
+            ),
+            ContinuousDeflectorState::Cancelled => continue,
+        };
+        lines.push(MissionLine {
+            icon,
+            name,
+            status,
+            color,
+            fuel,
+        });
+    }
+
+    lines
 }
 
 /// Result from rendering asteroid card.
@@ -382,7 +382,7 @@ struct AsteroidCardResult {
     delete_clicked: bool,
     /// The mass was edited (predictions with thrust depend on it).
     mass_changed: bool,
-    /// Selected deflection method from inline strip (None if not clicked).
+    /// Deflection method the user launched (None if none clicked).
     selected_method: Option<DeflectionMethod>,
 }
 
@@ -392,322 +392,310 @@ fn render_celestial_card(
     body_data: &CelestialBodyData,
     distance_from_sun: f64,
     current_velocity: f64,
-    screen_pos: Vec2,
-    velocity_dir: Option<Vec2>,
 ) {
-    // Smart positioning to avoid obstructing the object
-    let card_pos = smart_card_position(ctx.viewport_rect(), screen_pos, velocity_dir);
+    card_window("Selected Body").show(ctx, |ui| {
+        ui.set_width(CARD_WIDTH);
 
-    egui::Window::new("Selected Body")
-        .title_bar(false)
-        .resizable(false)
-        .collapsible(false)
-        .fixed_pos(card_pos)
-        .frame(
-            egui::Frame::NONE
-                .fill(colors::CARD_BG)
-                .inner_margin(12.0)
-                .stroke(egui::Stroke::new(1.0_f32, colors::CARD_BORDER))
-                .corner_radius(4.0),
-        )
-        .show(ctx, |ui| {
-            ui.set_max_width(190.0);
+        // Header with icon and name
+        ui.horizontal(|ui| {
+            ui.label(icons::icon(celestial_icon(body.id), 16.0));
+            ui.label(egui::RichText::new(&body.name).strong().size(16.0));
+        });
+        ui.label(
+            egui::RichText::new(celestial_type_detailed(body.id))
+                .color(colors::SECONDARY)
+                .size(13.0),
+        );
 
-            // Header with icon and name
-            ui.horizontal(|ui| {
-                let icon_str = celestial_icon(body.id);
-                ui.label(icons::icon(icon_str, 16.0));
-                ui.label(egui::RichText::new(&body.name).strong().size(16.0));
-            });
+        ui.separator();
 
-            ui.separator();
-
-            // Type - using SECONDARY instead of weak()
-            let body_type = celestial_type_detailed(body.id);
+        if body.id != CelestialBodyId::Sun {
             ui.label(
-                egui::RichText::new(body_type)
-                    .color(colors::SECONDARY)
-                    .size(13.0),
+                egui::RichText::new(format!(
+                    "{} from the Sun · {:.1} km/s",
+                    format_distance(distance_from_sun),
+                    current_velocity / 1000.0
+                ))
+                .size(14.0),
             );
 
-            ui.add_space(4.0);
-
-            // Distance and velocity - compact single line for non-Sun bodies
-            if body.id != CelestialBodyId::Sun {
-                let dist_mkm = distance_from_sun / 1e9;
-                let vel_km_s = current_velocity / 1000.0;
+            if let Some(orbit) = &body_data.orbit {
+                let period_days = std::f64::consts::TAU / orbit.mean_motion / 86400.0;
                 ui.label(
-                    egui::RichText::new(format!("{:.1} M km • {:.1} km/s", dist_mkm, vel_km_s))
+                    egui::RichText::new(format!("Orbital period: {}", format_period(period_days)))
                         .size(14.0),
                 );
-
-                // Orbital period (only for bodies with orbits)
-                if let Some(orbit) = &body_data.orbit {
-                    let period_seconds = std::f64::consts::TAU / orbit.mean_motion;
-                    let period_days = period_seconds / 86400.0;
-                    ui.label(
-                        egui::RichText::new(format!("Period: {}", format_period(period_days)))
-                            .size(14.0),
-                    );
-                }
             }
-
-            ui.add_space(6.0);
-
-            // Smart properties based on body type
-            let trivia = get_trivia(body.id);
-            render_body_properties(ui, body.id, body_data, &trivia);
-
-            ui.add_space(8.0);
-            ui.separator();
             ui.add_space(4.0);
+        }
 
-            // Fun fact - simple text, no tinted background, no italics
-            // Using secondary color and 13px minimum for readability
+        let trivia = get_trivia(body.id);
+        render_body_properties(ui, body.id, body_data, &trivia);
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(icons::icon_colored(icons::INFO, 13.0, colors::SECONDARY));
             ui.label(
-                egui::RichText::new(format!("💡 {}", trivia.fun_fact))
+                egui::RichText::new(trivia.fun_fact)
                     .color(colors::SECONDARY)
                     .size(13.0),
             );
         });
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new("Double-click or F to follow · Esc to close")
+                .color(colors::HINT)
+                .size(12.0),
+        );
+    });
 }
 
-/// Render context card for an asteroid.
+/// Render the outcome line for the selected asteroid's prediction.
+fn render_outcome(ui: &mut egui::Ui, outcome: Option<&TrajectoryOutcome>, now: f64) {
+    let (icon, text, color) = match outcome {
+        Some(TrajectoryOutcome::Collision {
+            body_hit,
+            impact_time,
+            impact_velocity,
+        }) => (
+            icons::WARNING,
+            format!(
+                "Hits {} in {} at {:.1} km/s",
+                body_hit.name(),
+                format_duration((impact_time - now).max(0.0)),
+                impact_velocity / 1000.0
+            ),
+            colors::DANGER,
+        ),
+        Some(TrajectoryOutcome::Escape { v_infinity, .. }) => (
+            icons::ARROW_RIGHT,
+            format!("Leaves the Solar System ({:.1} km/s)", v_infinity / 1000.0),
+            colors::INFO,
+        ),
+        Some(TrajectoryOutcome::StableOrbit {
+            perihelion,
+            aphelion,
+            ..
+        }) => (
+            icons::SUCCESS,
+            format!(
+                "No impact predicted · orbit {:.2}–{:.2} AU from the Sun",
+                perihelion / AU_TO_METERS,
+                aphelion / AU_TO_METERS
+            ),
+            colors::SUCCESS,
+        ),
+        Some(TrajectoryOutcome::InProgress) | None => (
+            icons::CLOCK,
+            "Predicting trajectory…".to_string(),
+            colors::SECONDARY,
+        ),
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(icons::icon_colored(icon, 16.0, color));
+        ui.label(egui::RichText::new(text).color(color).size(14.0).strong());
+    });
+}
+
+/// Render the selection card for an asteroid.
+#[allow(clippy::too_many_arguments)]
 fn render_asteroid_card(
     ctx: &egui::Context,
     name: &str,
     body_state: &mut BodyState,
-    screen_pos: Vec2,
-    active_deflector: Option<&ContinuousDeflector>,
-    velocity_dir: Option<Vec2>,
-    flight_time_days: f64,
+    earth_distance: f64,
+    outcome: Option<&TrajectoryOutcome>,
+    closest: Option<super::trajectory_markers::ClosestApproach>,
+    now: f64,
+    missions: &[MissionLine],
+    flight_time_seconds: f64,
 ) -> AsteroidCardResult {
-    use crate::ui::icons;
-
     let mut result = AsteroidCardResult {
         delete_clicked: false,
         mass_changed: false,
         selected_method: None,
     };
 
-    // Smart positioning to avoid obstructing the object AND velocity arrow
-    let card_pos = smart_card_position(ctx.viewport_rect(), screen_pos, velocity_dir);
+    card_window("Asteroid").show(ctx, |ui| {
+        ui.set_width(CARD_WIDTH);
 
-    egui::Window::new("Asteroid")
-        .title_bar(false)
-        .resizable(false)
-        .collapsible(false)
-        .fixed_pos(card_pos)
-        .frame(
-            egui::Frame::NONE
-                .fill(colors::CARD_BG)
-                .inner_margin(12.0)
-                .stroke(egui::Stroke::new(1.0_f32, colors::CARD_BORDER))
-                .corner_radius(4.0),
-        )
-        .show(ctx, |ui| {
-            ui.set_max_width(220.0);
-
-            // Header with icon and name
-            ui.horizontal(|ui| {
-                ui.label(icons::icon(icons::ASTEROID, 16.0));
-                ui.label(egui::RichText::new(name).strong().size(16.0));
-            });
-
-            ui.separator();
-
-            // Compact key stats: distance • velocity
-            let dist_from_sun = body_state.pos.length();
-            let dist_mkm = dist_from_sun / 1e9;
-            let vel_km_s = body_state.vel.length() / 1000.0;
-
+        // Header
+        ui.horizontal(|ui| {
+            ui.label(icons::icon(icons::ASTEROID, 16.0));
+            ui.label(egui::RichText::new(name).strong().size(16.0));
+        });
+        ui.add_space(2.0);
+        render_outcome(ui, outcome, now);
+        if !matches!(outcome, Some(TrajectoryOutcome::Collision { .. }))
+            && let Some(c) = closest
+        {
             ui.label(
-                egui::RichText::new(format!("{:.1} M km • {:.1} km/s", dist_mkm, vel_km_s))
-                    .size(14.0),
+                egui::RichText::new(format!(
+                    "Closest to Earth: {} in {}",
+                    super::trajectory_markers::format_miss_distance(c.distance),
+                    format_duration((c.time - now).max(0.0))
+                ))
+                .size(13.0)
+                .color(colors::SECONDARY),
             );
+        }
 
-            // Editable mass field
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Mass:").size(14.0));
+        ui.separator();
 
-                // Convert mass to mantissa and exponent for editing
-                let exponent = body_state.mass.log10().floor();
-                let mantissa = body_state.mass / 10_f64.powf(exponent);
-                let mut mantissa_f32 = mantissa as f32;
-                let mut exponent_i32 = exponent as i32;
+        // Key stats
+        ui.label(
+            egui::RichText::new(format!(
+                "{:.1} km/s · {} from the Sun",
+                body_state.vel.length() / 1000.0,
+                format_distance(body_state.pos.length())
+            ))
+            .size(14.0),
+        );
+        ui.label(
+            egui::RichText::new(format!("{} from Earth", format_distance(earth_distance)))
+                .size(14.0)
+                .color(colors::SECONDARY),
+        );
 
-                // Mantissa drag value (1.0 - 9.99)
-                let mantissa_changed = ui
-                    .add(
-                        egui::DragValue::new(&mut mantissa_f32)
-                            .range(1.0..=9.99)
-                            .speed(0.01)
-                            .fixed_decimals(2),
-                    )
-                    .on_hover_text("Drag to adjust mass")
-                    .changed();
-
-                ui.label(egui::RichText::new("×10").size(12.0));
-
-                // Exponent drag value
-                let exponent_changed = ui
-                    .add(
-                        egui::DragValue::new(&mut exponent_i32)
-                            .range(6..=18)
-                            .speed(0.1),
-                    )
-                    .on_hover_text("Mass exponent (kg)")
-                    .changed();
-
-                ui.label(egui::RichText::new("kg").size(12.0));
-
-                // Update mass if changed
-                if mantissa_changed || exponent_changed {
-                    body_state.mass = (mantissa_f32 as f64) * 10_f64.powf(exponent_i32 as f64);
-                    result.mass_changed = true;
-                }
-            });
-
-            // Active deflection section
-            if let Some(deflector) = active_deflector {
-                ui.add_space(4.0);
-                ui.separator();
-                render_deflection_status(ui, deflector);
-            }
-
-            ui.add_space(8.0);
-            ui.separator();
-
-            // Inline deflection strip
-            ui.label(egui::RichText::new("DEFLECT").strong().size(12.0));
-
-            // Deflection method icons (7 buttons, 32×32 each)
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for method in ALL_METHODS.iter() {
-                    let icon_str = method.icon();
-                    let color = method.color();
-
-                    let btn = ui
-                        .add_sized(
-                            [32.0, 32.0],
-                            egui::Button::new(icons::icon_colored(
-                                icon_str,
-                                18.0,
-                                egui::Color32::WHITE,
-                            ))
-                            .fill(egui::Color32::from_rgba_premultiplied(
-                                color.r() / 2,
-                                color.g() / 2,
-                                color.b() / 2,
-                                200,
-                            ))
-                            .stroke(egui::Stroke::new(1.5_f32, color)),
-                        )
-                        .on_hover_text(method.name());
-
-                    if btn.clicked() {
-                        result.selected_method = Some(*method);
-                    }
-                }
-            });
-
-            // Flight time indicator
-            ui.label(
-                egui::RichText::new(format!("~{:.0} days flight time", flight_time_days))
-                    .weak()
-                    .size(12.0),
-            );
-
-            ui.add_space(4.0);
-
-            // Delete button
-            let delete_button = egui::Button::new(
-                egui::RichText::new("Delete")
-                    .size(14.0)
-                    .color(egui::Color32::WHITE),
-            )
-            .fill(colors::DANGER);
-
-            if ui.add_sized([80.0, 28.0], delete_button).clicked() {
-                result.delete_clicked = true;
+        // Mass: one logarithmic slider; the value can be typed ("3e10")
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Mass").size(14.0));
+            let response = ui
+                .add(
+                    egui::Slider::new(&mut body_state.mass, 1e6..=1e18)
+                        .logarithmic(true)
+                        .custom_formatter(|v, _| format_mass_sci(v))
+                        .custom_parser(parse_mass)
+                        .show_value(true),
+                )
+                .on_hover_text("Drag, or click the value and type e.g. 3e10");
+            if response.changed() {
+                result.mass_changed = true;
             }
         });
+        ui.label(
+            egui::RichText::new(format!(
+                "≈ {} across if rocky",
+                format_size(asteroid_diameter_m(body_state.mass))
+            ))
+            .size(12.0)
+            .color(colors::SECONDARY),
+        );
+
+        // Missions on their way or at work
+        if !missions.is_empty() {
+            ui.add_space(4.0);
+            ui.separator();
+            ui.label(
+                egui::RichText::new("MISSIONS")
+                    .strong()
+                    .size(12.0)
+                    .color(colors::SECONDARY),
+            );
+            for mission in missions {
+                ui.horizontal(|ui| {
+                    ui.label(icons::icon_colored(mission.icon, 14.0, mission.color));
+                    ui.label(egui::RichText::new(mission.name).size(13.0));
+                    ui.label(
+                        egui::RichText::new(&mission.status)
+                            .size(13.0)
+                            .color(mission.color),
+                    );
+                });
+                if let Some(fuel) = mission.fuel {
+                    ui.add(
+                        egui::ProgressBar::new(fuel)
+                            .desired_width(CARD_WIDTH)
+                            .desired_height(4.0),
+                    )
+                    .on_hover_text(format!("Fuel {:.0}%", fuel * 100.0));
+                }
+            }
+        }
+
+        // Deflection: labelled buttons, instant left, continuous right
+        ui.add_space(4.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("DEFLECT").strong().size(12.0));
+            ui.label(
+                egui::RichText::new(format!(
+                    "· reaches it in ~{}",
+                    format_duration(flight_time_seconds)
+                ))
+                .size(12.0)
+                .color(colors::SECONDARY),
+            );
+        });
+        let button_width = (CARD_WIDTH - 6.0) / 2.0;
+        egui::Grid::new("deflect_grid")
+            .num_columns(2)
+            .spacing([6.0, 6.0])
+            .show(ui, |ui| {
+                let instant: Vec<_> = ALL_METHODS.iter().filter(|m| !m.is_continuous()).collect();
+                let continuous: Vec<_> = ALL_METHODS.iter().filter(|m| m.is_continuous()).collect();
+                for row in 0..instant.len().max(continuous.len()) {
+                    for column in [&instant, &continuous] {
+                        if let Some(method) = column.get(row) {
+                            if deflect_button(ui, **method, button_width).clicked() {
+                                result.selected_method = Some(**method);
+                            }
+                        } else {
+                            ui.label("");
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.label(
+            egui::RichText::new("Left: one push on arrival · Right: steady push")
+                .size(12.0)
+                .color(colors::HINT),
+        );
+
+        ui.add_space(6.0);
+        if ui
+            .add(
+                egui::Button::new(icons::icon_text(
+                    icons::CLOSE,
+                    "Delete asteroid",
+                    13.0,
+                    colors::DANGER,
+                ))
+                .frame(false),
+            )
+            .on_hover_text("Delete (Del)")
+            .clicked()
+        {
+            result.delete_clicked = true;
+        }
+    });
 
     result
 }
 
-/// Render active deflection mission status.
-fn render_deflection_status(ui: &mut egui::Ui, deflector: &ContinuousDeflector) {
-    use crate::ui::icons;
-
-    ui.label(
-        egui::RichText::new("ACTIVE DEFLECTION")
-            .strong()
-            .size(12.0)
-            .color(colors::SUCCESS),
-    );
-
-    let (icon_str, method_name) = deflector_display(&deflector.payload);
-    ui.horizontal(|ui| {
-        ui.label(icons::icon(icon_str, 14.0));
-        ui.label(method_name);
-    });
-
-    match &deflector.state {
-        ContinuousDeflectorState::EnRoute { .. } => {
-            ui.horizontal(|ui| {
-                ui.label(icons::icon(icons::CLOCK, 12.0).weak());
-                ui.label(egui::RichText::new("En route").weak().size(12.0));
-            });
-        }
-        ContinuousDeflectorState::Operating {
-            fuel_consumed,
-            accumulated_delta_v,
-            ..
-        } => {
-            // Fuel bar if applicable
-            if let Some(initial_fuel) = deflector.payload.initial_fuel() {
-                let remaining = (initial_fuel - fuel_consumed).max(0.0);
-                let fraction = remaining / initial_fuel;
-
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Fuel:").size(12.0));
-                    ui.add(egui::ProgressBar::new(fraction as f32).desired_width(80.0));
-                });
-            }
-
-            ui.label(format!("Dv: +{:.4} mm/s", accumulated_delta_v * 1000.0));
-        }
-        ContinuousDeflectorState::FuelDepleted { total_delta_v, .. } => {
-            ui.horizontal(|ui| {
-                ui.label(icons::icon(icons::FUEL, 12.0).weak());
-                ui.label(egui::RichText::new("Fuel depleted").weak().size(12.0));
-            });
-            ui.label(format!("Total Dv: {:.4} mm/s", total_delta_v * 1000.0));
-        }
-        ContinuousDeflectorState::Complete { total_delta_v, .. } => {
-            ui.horizontal(|ui| {
-                ui.label(icons::icon_colored(icons::SUCCESS, 12.0, colors::SUCCESS));
-                ui.label(
-                    egui::RichText::new("Complete")
-                        .color(colors::SUCCESS)
-                        .size(12.0),
-                );
-            });
-            ui.label(format!("Total Dv: {:.4} mm/s", total_delta_v * 1000.0));
-        }
-        ContinuousDeflectorState::Cancelled => {
-            ui.horizontal(|ui| {
-                ui.label(icons::icon_colored(icons::CLOSE, 12.0, colors::DANGER));
-                ui.label(
-                    egui::RichText::new("Cancelled")
-                        .color(colors::DANGER)
-                        .size(12.0),
-                );
-            });
-        }
-    }
+/// One labelled deflection button.
+fn deflect_button(ui: &mut egui::Ui, method: DeflectionMethod, width: f32) -> egui::Response {
+    let color = method.color();
+    ui.add_sized(
+        [width, 30.0],
+        egui::Button::new(icons::icon_text(
+            method.icon(),
+            method.name(),
+            14.0,
+            egui::Color32::WHITE,
+        ))
+        .fill(egui::Color32::from_rgba_premultiplied(
+            color.r() / 3,
+            color.g() / 3,
+            color.b() / 3,
+            220,
+        ))
+        .stroke(egui::Stroke::new(1.5_f32, color)),
+    )
+    .on_hover_text(method.description())
 }
 
 /// Get display info for a deflector payload.

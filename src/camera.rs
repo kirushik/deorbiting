@@ -4,7 +4,7 @@
 
 use bevy::{
     camera::ScalingMode,
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine},
+    input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine},
     prelude::*,
     window::PrimaryWindow,
 };
@@ -38,20 +38,51 @@ pub const ZOOM_SPEED: f32 = 0.1;
 /// Pan speed multiplier.
 pub const PAN_SPEED: f32 = 1.0;
 
+/// Mouse-driven camera systems (zoom, pan, double-click focus).
+///
+/// Placement and box selection run after it: a click that places an asteroid
+/// must not also be read as the start of a pan.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CameraInputSet;
+
 /// Marker component for the main camera.
 #[derive(Component)]
 pub struct MainCamera;
+
+/// Window height (logical px) assumed until the real window is known.
+const DEFAULT_WINDOW_HEIGHT: f32 = 720.0;
 
 /// Resource tracking camera state.
 #[derive(Resource)]
 pub struct CameraState {
     pub zoom: f32,
+    /// Render units covered by one logical pixel at the current zoom.
+    ///
+    /// Gizmos, hit radii and handles that should keep a constant on-screen
+    /// size are sized through [`CameraState::px`].
+    pub world_per_px: f32,
 }
 
 impl Default for CameraState {
     fn default() -> Self {
-        Self { zoom: DEFAULT_ZOOM }
+        Self {
+            zoom: DEFAULT_ZOOM,
+            world_per_px: world_per_px(DEFAULT_ZOOM, DEFAULT_WINDOW_HEIGHT),
+        }
     }
+}
+
+impl CameraState {
+    /// Length in render units of `pixels` logical pixels on screen.
+    pub fn px(&self, pixels: f32) -> f32 {
+        pixels * self.world_per_px
+    }
+}
+
+/// Render units per logical pixel for an orthographic `scale` and a window
+/// `height` in logical pixels (the projection is `FixedVertical`).
+pub fn world_per_px(scale: f32, height: f32) -> f32 {
+    VIEWPORT_HEIGHT * scale / height.max(1.0)
 }
 
 /// Resource for smooth camera focus animation.
@@ -65,6 +96,8 @@ pub struct CameraFocus {
     pub start_position: Vec2,
     /// Animation duration in seconds.
     pub duration: f32,
+    /// Entity the camera keeps centred on, until the user pans.
+    pub follow: Option<Entity>,
 }
 
 impl Default for CameraFocus {
@@ -74,6 +107,7 @@ impl Default for CameraFocus {
             progress: 0.0,
             start_position: Vec2::ZERO,
             duration: 0.5,
+            follow: None,
         }
     }
 }
@@ -119,44 +153,46 @@ impl Plugin for CameraPlugin {
         app.init_resource::<CameraState>()
             .init_resource::<CameraFocus>()
             .init_resource::<ClickTracker>()
+            .init_resource::<PanState>()
             .init_resource::<Messages<FocusOnEntityEvent>>()
             .add_systems(Startup, setup_camera)
             .add_systems(First, sync_camera_state)
             // Mouse handlers ask egui whether it wants the pointer - run in EguiPrimaryContextPass
             .add_systems(
                 EguiPrimaryContextPass,
-                (camera_zoom, camera_pan, detect_double_click),
+                (camera_zoom, camera_pan, detect_double_click)
+                    .in_set(CameraInputSet)
+                    .after(crate::types::InputSystemSet::PositionDrag)
+                    .after(crate::render::HoverDetectionSet),
             )
             // These don't use egui - run in Update
-            .add_systems(
-                Update,
-                (animate_focus, handle_focus_events),
-            );
+            .add_systems(Update, (animate_focus, handle_focus_events));
     }
 }
 
-/// Handle FocusOnEntityEvent by starting camera animation to entity position.
+/// Handle FocusOnEntityEvent: glide to the entity, then follow it.
 fn handle_focus_events(
     mut events: MessageReader<FocusOnEntityEvent>,
     mut focus: ResMut<CameraFocus>,
     camera_query: Query<&Transform, With<MainCamera>>,
-    entity_transforms: Query<&Transform, Without<MainCamera>>,
 ) {
     for event in events.read() {
-        if let Ok(entity_transform) = entity_transforms.get(event.entity) {
-            let target_pos = entity_transform.translation.truncate();
+        let current_pos = camera_query
+            .single()
+            .map(|t| t.translation.truncate())
+            .unwrap_or(Vec2::ZERO);
+        focus.start_follow(event.entity, current_pos);
+    }
+}
 
-            // Get current camera position
-            let current_pos = camera_query
-                .single()
-                .map(|t| t.translation.truncate())
-                .unwrap_or(Vec2::ZERO);
-
-            // Start focus animation
-            focus.target_position = Some(target_pos);
-            focus.start_position = current_pos;
-            focus.progress = 0.0;
-        }
+impl CameraFocus {
+    /// Glide from `camera_pos` to `entity` and keep it centred afterwards.
+    pub fn start_follow(&mut self, entity: Entity, camera_pos: Vec2) {
+        self.follow = Some(entity);
+        // The real target is read from the entity every frame.
+        self.target_position = Some(camera_pos);
+        self.start_position = camera_pos;
+        self.progress = 0.0;
     }
 }
 
@@ -188,11 +224,22 @@ pub fn zoomed_scale(scale: f32, lines: f32) -> f32 {
     (scale * (-lines * ZOOM_SPEED).exp()).clamp(MIN_ZOOM, MAX_ZOOM)
 }
 
-/// Handle mouse scroll wheel for zoom.
+/// Camera position after zooming from `old_scale` to `new_scale` so that the
+/// world point `anchor` stays under the cursor.
+pub fn zoom_about(camera_pos: Vec2, anchor: Vec2, old_scale: f32, new_scale: f32) -> Vec2 {
+    anchor + (camera_pos - anchor) * (new_scale / old_scale)
+}
+
+/// Handle mouse scroll wheel for zoom, keeping the point under the cursor fixed.
 fn camera_zoom(
     mouse_scroll: Res<AccumulatedMouseScroll>,
     pixels_per_line: Res<MouseScrollPixelsPerLine>,
-    mut camera_query: Query<&mut Projection, With<MainCamera>>,
+    window_query: Query<&Window, With<PrimaryWindow>>,
+    mut camera_query: Query<
+        (&Camera, &GlobalTransform, &mut Transform, &mut Projection),
+        With<MainCamera>,
+    >,
+    focus: Res<CameraFocus>,
     mut contexts: bevy_egui::EguiContexts,
 ) {
     // Skip if no scroll input
@@ -200,14 +247,15 @@ fn camera_zoom(
         return;
     }
 
-    // Skip zoom if egui wants the pointer (e.g., hovering over UI panel)
+    // Skip zoom if the pointer is over the UI (e.g. a panel or the dock)
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.egui_wants_pointer_input()
+        && crate::ui::pointer_over_ui(ctx)
     {
         return;
     }
 
-    let Ok(mut projection) = camera_query.single_mut() else {
+    let Ok((camera, global_transform, mut transform, mut projection)) = camera_query.single_mut()
+    else {
         return;
     };
 
@@ -218,7 +266,24 @@ fn camera_zoom(
     // Wheels and touchpads report lines or pixels depending on device and
     // compositor (hi-res wheels on Wayland send pixels); normalise to lines.
     let lines = mouse_scroll.to_lines(&pixels_per_line).delta.y;
-    ortho.scale = zoomed_scale(ortho.scale, lines);
+    let old_scale = ortho.scale;
+    ortho.scale = zoomed_scale(old_scale, lines);
+
+    // Zoom toward the cursor, unless a focus animation or follow owns the camera.
+    if focus.target_position.is_none()
+        && focus.follow.is_none()
+        && let Some(cursor) = window_query.single().ok().and_then(|w| w.cursor_position())
+        && let Ok(anchor) = camera.viewport_to_world_2d(global_transform, cursor)
+    {
+        let pos = zoom_about(
+            transform.translation.truncate(),
+            anchor,
+            old_scale,
+            ortho.scale,
+        );
+        transform.translation.x = pos.x;
+        transform.translation.y = pos.y;
+    }
 }
 
 /// Copy the camera's zoom into `CameraState` at the start of every frame.
@@ -228,58 +293,144 @@ fn camera_zoom(
 /// body sizing and prediction read, from going stale.
 fn sync_camera_state(
     camera_query: Query<&Projection, With<MainCamera>>,
+    window_query: Query<&Window, With<PrimaryWindow>>,
     mut camera_state: ResMut<CameraState>,
 ) {
-    if let Ok(Projection::Orthographic(ortho)) = camera_query.single()
-        && camera_state.zoom != ortho.scale
-    {
+    let Ok(Projection::Orthographic(ortho)) = camera_query.single() else {
+        return;
+    };
+    let height = window_query
+        .single()
+        .map(|w| w.height())
+        .unwrap_or(DEFAULT_WINDOW_HEIGHT);
+    let per_px = world_per_px(ortho.scale, height);
+    if camera_state.zoom != ortho.scale || camera_state.world_per_px != per_px {
         camera_state.zoom = ortho.scale;
+        camera_state.world_per_px = per_px;
     }
 }
 
-/// Handle mouse drag for panning (middle mouse button only).
+/// State of a camera pan gesture.
+#[derive(Resource, Default)]
+pub struct PanState {
+    /// Button that started the pan, while it is held.
+    pub button: Option<MouseButton>,
+    /// Cursor position (logical px) at the previous frame of the pan.
+    pub last_cursor: Vec2,
+    /// Distance the cursor has travelled since the press (px).
+    pub travelled: f32,
+}
+
+/// Cursor travel (px) beyond which a left press on empty space is a pan,
+/// not a click.
+pub const CLICK_SLOP_PX: f32 = 4.0;
+
+/// Pan the camera by dragging: middle button anywhere, or left button on
+/// empty space (not on a body, a handle, or the UI; Shift+drag is box select).
+///
+/// The world point under the cursor stays under it, like a map. A left click
+/// on empty space that doesn't move clears the selection.
+#[allow(clippy::too_many_arguments)]
 fn camera_pan(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
-    mouse_motion: Res<AccumulatedMouseMotion>,
+    keys: Res<ButtonInput<KeyCode>>,
+    window_query: Query<&Window, With<PrimaryWindow>>,
     mut camera_query: Query<(&mut Transform, &Projection), With<MainCamera>>,
+    mut pan: ResMut<PanState>,
+    mut focus: ResMut<CameraFocus>,
+    hovered: Res<crate::render::HoveredBody>,
+    mut selected: ResMut<crate::render::SelectedBody>,
+    drag_state: Res<DragState>,
+    velocity_drag: Res<crate::ui::velocity_handle::VelocityDragState>,
+    placement: Res<crate::ui::AsteroidPlacementMode>,
     mut contexts: bevy_egui::EguiContexts,
 ) {
-    // Pan with middle mouse button only (left-click is for selection/drag)
-    if !mouse_buttons.pressed(MouseButton::Middle) {
+    let Ok(window) = window_query.single() else {
+        return;
+    };
+    let cursor = window.cursor_position();
+
+    // Start a pan
+    if pan.button.is_none()
+        && let Some(cursor) = cursor
+    {
+        let over_ui = contexts
+            .ctx_mut()
+            .map(|ctx| crate::ui::pointer_over_ui(ctx))
+            .unwrap_or(false);
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        let button = if mouse_buttons.just_pressed(MouseButton::Middle) {
+            Some(MouseButton::Middle)
+        } else if mouse_buttons.just_pressed(MouseButton::Left)
+            && !shift
+            && hovered.body.is_none()
+            && drag_state.dragging.is_none()
+            && !velocity_drag.dragging
+            && !placement.active
+        {
+            Some(MouseButton::Left)
+        } else {
+            None
+        };
+        if let Some(button) = button
+            && !over_ui
+        {
+            pan.button = Some(button);
+            pan.last_cursor = cursor;
+            pan.travelled = 0.0;
+        }
         return;
     }
 
-    // Skip pan if egui wants the pointer (e.g., interacting with UI panel)
-    if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.egui_wants_pointer_input()
-    {
+    let Some(button) = pan.button else {
+        return;
+    };
+
+    if !mouse_buttons.pressed(button) {
+        // Release: a left click that never moved clears the selection.
+        if button == MouseButton::Left && pan.travelled < CLICK_SLOP_PX {
+            selected.body = None;
+        }
+        pan.button = None;
+        return;
+    }
+
+    let Some(cursor) = cursor else {
+        return;
+    };
+    let delta = cursor - pan.last_cursor;
+    pan.last_cursor = cursor;
+    pan.travelled += delta.length();
+    if delta == Vec2::ZERO {
         return;
     }
 
     let Ok((mut transform, projection)) = camera_query.single_mut() else {
         return;
     };
-
     let Projection::Orthographic(ortho) = projection else {
         return;
     };
 
-    // Convert screen delta to world delta
-    // Screen motion is in pixels; scale by current zoom level and viewport
-    let scale_factor = ortho.scale * PAN_SPEED;
-    let delta = mouse_motion.delta * scale_factor;
+    // Grabbing the map cancels any focus animation or follow.
+    focus.target_position = None;
+    focus.follow = None;
 
-    transform.translation.x -= delta.x;
-    transform.translation.y += delta.y; // Invert Y for natural feel
+    let per_px = world_per_px(ortho.scale, window.height());
+    transform.translation.x -= delta.x * per_px;
+    transform.translation.y += delta.y * per_px; // screen y points down
 }
 
-/// Detect double-clicks on celestial bodies and initiate focus animation.
+/// Detect double-clicks: on a body, glide to it and follow it; on empty
+/// space, glide to that point.
+#[allow(clippy::too_many_arguments)]
 fn detect_double_click(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     window_query: Query<&Window, With<PrimaryWindow>>,
     camera_query: Query<(&Camera, &GlobalTransform, &Transform), With<MainCamera>>,
     mut click_tracker: ResMut<ClickTracker>,
     mut focus: ResMut<CameraFocus>,
+    hovered: Res<crate::render::HoveredBody>,
     time: Res<Time>,
     drag_state: Res<DragState>,
     mut contexts: bevy_egui::EguiContexts,
@@ -293,7 +444,7 @@ fn detect_double_click(
     // card). Runs in the egui pass, like the other mouse handlers, so this
     // reflects the current frame rather than the previous one.
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.egui_wants_pointer_input()
+        && crate::ui::pointer_over_ui(ctx)
     {
         return;
     }
@@ -322,14 +473,16 @@ fn detect_double_click(
     let dist_from_last = (cursor_pos - click_tracker.last_click_pos).length();
 
     if time_since_last < DOUBLE_CLICK_TIME && dist_from_last < DOUBLE_CLICK_DIST {
-        // Double-click detected! Convert screen position to world position
-        if let Ok(world_pos) = camera.viewport_to_world_2d(camera_global_transform, cursor_pos) {
-            // Start focus animation
+        let camera_pos = camera_transform.translation.truncate();
+        if let Some(body) = hovered.body {
+            focus.start_follow(body.entity(), camera_pos);
+        } else if let Ok(world_pos) =
+            camera.viewport_to_world_2d(camera_global_transform, cursor_pos)
+        {
+            focus.follow = None;
             focus.target_position = Some(world_pos);
-            focus.start_position = camera_transform.translation.truncate();
+            focus.start_position = camera_pos;
             focus.progress = 0.0;
-
-            info!("Focusing on position: {:?}", world_pos);
         }
 
         // Reset tracker to prevent triple-click
@@ -341,25 +494,45 @@ fn detect_double_click(
     }
 }
 
-/// Animate camera focus towards target position.
+/// Animate camera focus towards its target, then keep a followed entity centred.
 fn animate_focus(
     mut camera_query: Query<&mut Transform, With<MainCamera>>,
+    targets: Query<&Transform, Without<MainCamera>>,
     mut focus: ResMut<CameraFocus>,
     time: Res<Time>,
 ) {
-    let Some(target) = focus.target_position else {
-        return;
+    // A followed entity moves: its current position is the target.
+    let followed = match focus.follow {
+        Some(entity) => match targets.get(entity) {
+            Ok(t) => Some(t.translation.truncate()),
+            Err(_) => {
+                // Despawned (impact, split): stop following.
+                focus.follow = None;
+                None
+            }
+        },
+        None => None,
     };
 
     let Ok(mut transform) = camera_query.single_mut() else {
         return;
     };
 
+    let Some(target) = followed.or(focus.target_position) else {
+        return;
+    };
+
+    if focus.target_position.is_none() {
+        // Glide finished: stay locked on the followed entity.
+        transform.translation.x = target.x;
+        transform.translation.y = target.y;
+        return;
+    }
+
     // Update animation progress
     focus.progress += time.delta_secs() * FOCUS_SMOOTH_FACTOR;
 
     if focus.progress >= 1.0 {
-        // Animation complete
         transform.translation.x = target.x;
         transform.translation.y = target.y;
         focus.target_position = None;

@@ -100,7 +100,7 @@ fn draw_asteroid_belt(belt: Res<AsteroidBelt>, mut gizmos: Gizmos) {
     for pos in &belt.positions {
         // Draw as small circles at fixed size
         gizmos.circle(
-            Isometry3d::from_translation(Vec3::new(pos.x, pos.y, z_layers::TRAJECTORY - 0.2)),
+            Isometry3d::from_translation(Vec3::new(pos.x, pos.y, z_layers::BACKGROUND + 0.1)),
             0.3, // Small fixed radius in render units
             color,
         );
