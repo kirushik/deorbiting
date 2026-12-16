@@ -152,9 +152,10 @@ fn handle_load_scenario_event(
     mut current_scenario: ResMut<CurrentScenario>,
     mut prediction_state: ResMut<PredictionState>,
     mut selected_body: ResMut<SelectedBody>,
-    (mut camera_query, mut camera_focus): (
+    (mut camera_query, mut camera_focus, mut camera_zoom): (
         Query<(&mut Transform, &mut Projection), With<MainCamera>>,
         ResMut<crate::camera::CameraFocus>,
+        ResMut<crate::camera::ZoomState>,
     ),
     asteroids: Query<Entity, With<Asteroid>>,
     trajectory_query: Query<Entity, With<TrajectoryPath>>,
@@ -225,6 +226,7 @@ fn handle_load_scenario_event(
         // 9. Position camera (dropping any follow or glide in progress)
         camera_focus.follow = None;
         camera_focus.target_position = None;
+        camera_zoom.target = None;
         if let Ok((mut transform, mut projection)) = camera_query.single_mut() {
             let target_pos = match &scenario.camera_target {
                 CameraTarget::Sun => DVec2::ZERO,

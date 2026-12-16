@@ -62,9 +62,12 @@ pub(crate) fn block_pointer(ctx: &egui::Context, id: &'static str, rect: egui::R
 /// `egui_wants_pointer_input`. Panel rects from the previous pass count too,
 /// because world input systems may run before the panels are drawn.
 pub fn pointer_over_ui(ctx: &egui::Context) -> bool {
-    if ctx.egui_wants_pointer_input() {
-        return true;
-    }
+    ctx.egui_wants_pointer_input() || pointer_over_panel(ctx)
+}
+
+/// True if the pointer is over one of the panels registered with
+/// [`block_pointer`] (dock, card, banners), whether or not egui is using it.
+pub fn pointer_over_panel(ctx: &egui::Context) -> bool {
     let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else {
         return false;
     };
@@ -129,6 +132,7 @@ impl Plugin for UiPlugin {
                     scenario_drawer::scenario_drawer_system,
                     // Context card (floating info near selection)
                     context_card::context_card_system,
+                    context_card::deflection_hotkeys,
                     // Radial deflection menu
                     radial_menu::radial_menu_system,
                     // Outcome banners
@@ -190,6 +194,10 @@ pub enum DisplayUnits {
 pub struct AsteroidPlacementMode {
     /// Whether placement mode is active.
     pub active: bool,
+    /// An asteroid is being dragged out of the dock's "Asteroid" button.
+    pub dragging: bool,
+    /// It was dropped on the map: place it under the cursor.
+    pub drop_requested: bool,
 }
 
 /// Resource tracking the currently displayed collision notification.

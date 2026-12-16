@@ -143,6 +143,10 @@ pub const PAUSE: &str = egui_phosphor::regular::PAUSE;
 pub const RESET: &str = egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE;
 /// Help/question icon
 pub const HELP: &str = egui_phosphor::regular::QUESTION;
+/// Enter fullscreen
+pub const FULLSCREEN: &str = egui_phosphor::regular::CORNERS_OUT;
+/// Leave fullscreen
+pub const EXIT_FULLSCREEN: &str = egui_phosphor::regular::CORNERS_IN;
 /// Menu/hamburger icon
 pub const MENU: &str = egui_phosphor::regular::LIST;
 /// Close/X icon

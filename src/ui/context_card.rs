@@ -649,7 +649,7 @@ fn render_asteroid_card(
                 }
             });
         ui.label(
-            egui::RichText::new("Left: one push on arrival · Right: steady push")
+            egui::RichText::new("Left: one push · Right: steady push")
                 .size(12.0)
                 .color(colors::HINT),
         );
@@ -678,21 +678,28 @@ fn render_asteroid_card(
 /// One labelled deflection button.
 fn deflect_button(ui: &mut egui::Ui, method: DeflectionMethod, width: f32) -> egui::Response {
     let color = method.color();
+    let mut label = icons::icon_text(method.icon(), method.name(), 14.0, egui::Color32::WHITE);
+    // Its keyboard shortcut, dimmed, after the name
+    label.append(
+        method.hotkey().1,
+        8.0,
+        egui::TextFormat {
+            font_id: egui::FontId::monospace(15.0),
+            color: egui::Color32::from_gray(215),
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
     ui.add_sized(
         [width, 30.0],
-        egui::Button::new(icons::icon_text(
-            method.icon(),
-            method.name(),
-            14.0,
-            egui::Color32::WHITE,
-        ))
-        .fill(egui::Color32::from_rgba_premultiplied(
-            color.r() / 3,
-            color.g() / 3,
-            color.b() / 3,
-            220,
-        ))
-        .stroke(egui::Stroke::new(1.5_f32, color)),
+        egui::Button::new(label)
+            .fill(egui::Color32::from_rgba_premultiplied(
+                color.r() / 3,
+                color.g() / 3,
+                color.b() / 3,
+                220,
+            ))
+            .stroke(egui::Stroke::new(1.5_f32, color)),
     )
     .on_hover_text(method.description())
 }
@@ -804,4 +811,60 @@ fn render_body_properties(
             }
         }
     }
+}
+
+/// Launch a countermeasure with its key (see [`DeflectionMethod::hotkey`]):
+/// at the selected asteroid, or at the only asteroid if none is selected.
+/// Easier than chasing a card button while the view moves.
+#[allow(clippy::too_many_arguments)]
+pub fn deflection_hotkeys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut contexts: EguiContexts,
+    mut selected: ResMut<SelectedBody>,
+    asteroids: Query<(Entity, &BodyState), With<Asteroid>>,
+    ephemeris: Res<Ephemeris>,
+    sim_time: Res<SimulationTime>,
+    mut launch_events: MessageWriter<LaunchInterceptorEvent>,
+    mut continuous_launch_events: MessageWriter<LaunchContinuousDeflectorEvent>,
+) {
+    let Some(method) = ALL_METHODS
+        .iter()
+        .copied()
+        .find(|m| keys.just_pressed(m.hotkey().0))
+    else {
+        return;
+    };
+    // Typing into a text field (the mass box) isn't a command.
+    if let Ok(ctx) = contexts.ctx_mut()
+        && ctx.egui_wants_keyboard_input()
+    {
+        return;
+    }
+
+    let target = match selected.body {
+        Some(SelectableBody::Asteroid(entity)) => asteroids.get(entity).ok(),
+        _ => {
+            let mut all = asteroids.iter();
+            match (all.next(), all.next()) {
+                (Some(only), None) => Some(only),
+                _ => None,
+            }
+        }
+    };
+    let Some((entity, state)) = target else {
+        return;
+    };
+    // Show what was launched at: its card lists the mission.
+    selected.body = Some(SelectableBody::Asteroid(entity));
+
+    let earth_pos = ephemeris
+        .get_position_by_id(CelestialBodyId::Earth, sim_time.current)
+        .unwrap_or(bevy::math::DVec2::new(AU_TO_METERS, 0.0));
+    apply_deflection(
+        entity,
+        method,
+        calculate_flight_time_from_earth(state.pos, earth_pos),
+        &mut launch_events,
+        &mut continuous_launch_events,
+    );
 }

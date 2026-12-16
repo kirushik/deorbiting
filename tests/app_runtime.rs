@@ -430,3 +430,27 @@ fn interceptor_impulse_lands_at_arrival_time() {
         clock.iter().map(|t| (t - now) / 86_400.0).collect::<Vec<_>>()
     );
 }
+
+/// Countermeasure hotkeys: with nothing selected, the only asteroid is the
+/// target, and I launches a kinetic impactor at it.
+#[test]
+fn deflection_hotkey_launches_at_the_only_asteroid() {
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    let target = asteroid_entity(&mut app);
+    // A real key event: `ButtonInput::just_pressed` set by hand is cleared
+    // at the start of the frame, before any system sees it.
+    app.world_mut().write_message(bevy::input::keyboard::KeyboardInput {
+        key_code: KeyCode::KeyI,
+        logical_key: bevy::input::keyboard::Key::Character("i".into()),
+        state: bevy::input::ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    });
+    run_frames(&mut app, 3);
+
+    let world = app.world_mut();
+    let launched: Vec<Entity> = world.query::<&Interceptor>().iter(world).map(|i| i.target).collect();
+    assert_eq!(launched, vec![target], "one interceptor, at the asteroid");
+}

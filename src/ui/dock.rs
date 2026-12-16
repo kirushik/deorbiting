@@ -57,6 +57,7 @@ pub fn dock_system(
     mut placement_mode: ResMut<super::AsteroidPlacementMode>,
     mut camera_focus_events: MessageWriter<crate::camera::FocusOnEntityEvent>,
     ephemeris: Res<Ephemeris>,
+    mut windows: Query<&mut bevy::prelude::Window, With<bevy::window::PrimaryWindow>>,
 ) {
     let Some(ctx) = contexts.ctx_mut().ok() else {
         return;
@@ -276,21 +277,36 @@ pub fn dock_system(
                 let add_tooltip = if placement_mode.active {
                     "Click in space to place it, aimed at Earth (Esc or right-click cancels)"
                 } else {
-                    "Add an asteroid aimed at Earth"
+                    "Drag onto the map, or click and then click the map: \
+                     adds an asteroid aimed at Earth"
                 };
-                let add_text = if placement_mode.active {
+                let add_text = if placement_mode.dragging {
+                    "Drop to place…"
+                } else if placement_mode.active {
                     "Click to place…"
                 } else {
                     "Asteroid"
                 };
-                if ui
+                let add_response = ui
                     .add(
                         egui::Button::new(icons::icon_text(icons::ADD, add_text, 14.0, add_color))
-                            .min_size(egui::vec2(DOCK_BUTTON_SIZE, DOCK_BUTTON_SIZE)),
+                            .min_size(egui::vec2(DOCK_BUTTON_SIZE, DOCK_BUTTON_SIZE))
+                            .sense(egui::Sense::click_and_drag()),
                     )
-                    .on_hover_text(add_tooltip)
-                    .clicked()
-                {
+                    .on_hover_text(add_tooltip);
+                if add_response.drag_started() {
+                    // Drag and drop: pick an asteroid up from the button
+                    placement_mode.active = true;
+                    placement_mode.dragging = true;
+                } else if add_response.drag_stopped() && placement_mode.dragging {
+                    placement_mode.dragging = false;
+                    if super::pointer_over_panel(ui.ctx()) {
+                        // Dropped back on the dock (or another panel): cancel
+                        placement_mode.active = false;
+                    } else {
+                        placement_mode.drop_requested = true;
+                    }
+                } else if add_response.clicked() {
                     placement_mode.active = !placement_mode.active;
                 }
 
@@ -306,6 +322,26 @@ pub fn dock_system(
                         help_state.pinned = !help_state.pinned;
                     }
                     help_state.visible = help_state.pinned || help_response.hovered();
+
+                    // Fullscreen toggle
+                    if let Ok(mut window) = windows.single_mut() {
+                        let fullscreen = !matches!(window.mode, bevy::window::WindowMode::Windowed);
+                        let (icon, tip) = if fullscreen {
+                            (icons::EXIT_FULLSCREEN, "Leave fullscreen (F11)")
+                        } else {
+                            (icons::FULLSCREEN, "Fullscreen (F11)")
+                        };
+                        if ui
+                            .add_sized(
+                                [DOCK_BUTTON_SIZE, DOCK_BUTTON_SIZE],
+                                egui::Button::new(icons::icon(icon, 18.0)),
+                            )
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            window.mode = crate::input::toggled_window_mode(window.mode);
+                        }
+                    }
 
                     // Scenarios button
                     let scenarios_icon_str = if drawer_state.open {
@@ -377,8 +413,13 @@ fn render_help_overlay(ctx: &egui::Context) {
 
             let shortcuts = [
                 ("Drag arrow tip", "Change an asteroid's velocity"),
+                ("Drag + Asteroid", "Drop a new asteroid on the map"),
                 ("Drag asteroid", "Move it"),
                 ("Right-click asteroid", "Deflection menu"),
+                (
+                    "I K ,   O L .",
+                    "Deflect: same layout as the card's buttons",
+                ),
                 ("Drag empty space", "Pan (also middle-drag, arrows/WASD)"),
                 ("Scroll, +/-", "Zoom at the cursor"),
                 ("Double-click, F", "Follow a body (pan to stop)"),
@@ -387,6 +428,7 @@ fn render_help_overlay(ctx: &egui::Context) {
                 ("1-4, [ ]", "Speed: 1/10/100/1000 days per second"),
                 ("R", "Reset scenario"),
                 ("M", "Scenarios"),
+                ("F11", "Fullscreen"),
                 ("Del", "Delete selected asteroid"),
                 ("Esc", "Close menu / deselect"),
             ];

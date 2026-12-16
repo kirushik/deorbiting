@@ -6,6 +6,7 @@
 use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use bevy::window::{MonitorSelection, WindowMode};
 use bevy_egui::EguiContexts;
 use bevy_egui::input::egui_wants_any_keyboard_input;
 
@@ -79,6 +80,17 @@ pub fn faster_time_scale(scale: f64) -> f64 {
         .unwrap_or(TIME_SCALE_STEPS[TIME_SCALE_STEPS.len() - 1])
 }
 
+/// Fullscreen if `mode` is windowed, windowed otherwise.
+///
+/// Fullscreen also keeps a stray pointer from triggering the compositor's
+/// hot corners: niri ignores its own while a fullscreen window is focused.
+pub fn toggled_window_mode(mode: WindowMode) -> WindowMode {
+    match mode {
+        WindowMode::Windowed => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+        _ => WindowMode::Windowed,
+    }
+}
+
 /// Keyboard zoom rate: scale factor per second while +/- is held.
 const KEY_ZOOM_PER_SECOND: f32 = 3.0;
 /// Keyboard pan speed: screen heights per second while an arrow key is held.
@@ -94,6 +106,8 @@ fn keyboard_shortcuts(
     mut reset_events: MessageWriter<ResetEvent>,
     mut selected: ResMut<SelectedBody>,
     mut focus: ResMut<crate::camera::CameraFocus>,
+    mut zoom: ResMut<crate::camera::ZoomState>,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
     mut integrator_states: ResMut<IntegratorStates>,
     mut commands: Commands,
     asteroids: Query<(), With<Asteroid>>,
@@ -131,6 +145,13 @@ fn keyboard_shortcuts(
             sim_time.scale = scale;
             info!("Time scale: {}x", scale);
         }
+    }
+
+    // F11: toggle fullscreen (borderless, on the window's current monitor)
+    if keys.just_pressed(KeyCode::F11)
+        && let Ok(mut window) = windows.single_mut()
+    {
+        window.mode = toggled_window_mode(window.mode);
     }
 
     // R: reset scenario (time, asteroids, collision state)
@@ -173,6 +194,7 @@ fn keyboard_shortcuts(
         zoom_dir += 1.0;
     }
     if zoom_dir != 0.0 {
+        zoom.target = None; // stop any wheel zoom glide
         ortho.scale =
             (ortho.scale * KEY_ZOOM_PER_SECOND.powf(zoom_dir * dt)).clamp(MIN_ZOOM, MAX_ZOOM);
     }

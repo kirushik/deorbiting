@@ -154,6 +154,7 @@ impl Plugin for CameraPlugin {
             .init_resource::<CameraFocus>()
             .init_resource::<ClickTracker>()
             .init_resource::<PanState>()
+            .init_resource::<ZoomState>()
             .init_resource::<Messages<FocusOnEntityEvent>>()
             .add_systems(Startup, setup_camera)
             .add_systems(First, sync_camera_state)
@@ -230,57 +231,96 @@ pub fn zoom_about(camera_pos: Vec2, anchor: Vec2, old_scale: f32, new_scale: f32
     anchor + (camera_pos - anchor) * (new_scale / old_scale)
 }
 
+/// How fast an animated zoom closes on its target: the remaining zoom ratio
+/// shrinks by `e` every `1 / ZOOM_EASE_RATE` seconds (~90% in 0.15 s).
+const ZOOM_EASE_RATE: f32 = 15.0;
+
+/// A wheel zoom in progress: scrolling sets a target and the scale glides
+/// to it over a few frames, so wheel notches don't jump and fast scrolls
+/// don't stutter.
+#[derive(Resource, Default)]
+pub struct ZoomState {
+    /// Scale being zoomed to, if any.
+    pub target: Option<f32>,
+    /// Window position (logical px) the zoom is anchored at: the world point
+    /// under it stays put. `None`: the window centre.
+    pub anchor_px: Option<Vec2>,
+}
+
+/// Scale after easing `current` toward `target` for `dt` seconds, in log
+/// space, so zooming in and out by the same ratio take the same time.
+pub fn eased_scale(current: f32, target: f32, dt: f32) -> f32 {
+    let remaining = (target / current).ln();
+    current * (remaining * (1.0 - (-ZOOM_EASE_RATE * dt).exp())).exp()
+}
+
+/// World point under window position `px`, for a camera at `camera_pos`
+/// with orthographic `scale`, in a window of logical `size`.
+pub fn window_to_world(px: Vec2, camera_pos: Vec2, scale: f32, size: Vec2) -> Vec2 {
+    let per_px = world_per_px(scale, size.y);
+    camera_pos + Vec2::new(px.x - size.x / 2.0, size.y / 2.0 - px.y) * per_px
+}
+
 /// Handle mouse scroll wheel for zoom, keeping the point under the cursor fixed.
+///
+/// Computes the anchor from the camera's current `Transform` rather than
+/// `Camera::viewport_to_world_2d`, whose `GlobalTransform` and projection
+/// are a frame old: with several zoom steps in flight that drifted.
 fn camera_zoom(
     mouse_scroll: Res<AccumulatedMouseScroll>,
     pixels_per_line: Res<MouseScrollPixelsPerLine>,
     window_query: Query<&Window, With<PrimaryWindow>>,
-    mut camera_query: Query<
-        (&Camera, &GlobalTransform, &mut Transform, &mut Projection),
-        With<MainCamera>,
-    >,
+    mut camera_query: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
     focus: Res<CameraFocus>,
+    mut zoom: ResMut<ZoomState>,
+    time: Res<Time>,
     mut contexts: bevy_egui::EguiContexts,
 ) {
-    // Skip if no scroll input
-    if mouse_scroll.delta.y == 0.0 {
-        return;
-    }
-
-    // Skip zoom if the pointer is over the UI (e.g. a panel or the dock)
-    if let Ok(ctx) = contexts.ctx_mut()
-        && crate::ui::pointer_over_ui(ctx)
-    {
-        return;
-    }
-
-    let Ok((camera, global_transform, mut transform, mut projection)) = camera_query.single_mut()
-    else {
+    let Ok((mut transform, mut projection)) = camera_query.single_mut() else {
         return;
     };
-
     let Projection::Orthographic(ref mut ortho) = *projection else {
         return;
     };
+    let window = window_query.single().ok();
+    let cursor = window.and_then(|w| w.cursor_position());
 
-    // Wheels and touchpads report lines or pixels depending on device and
-    // compositor (hi-res wheels on Wayland send pixels); normalise to lines.
-    let lines = mouse_scroll.to_lines(&pixels_per_line).delta.y;
+    // Scrolling over the UI (panels, the dock) doesn't zoom.
+    let over_ui = contexts
+        .ctx_mut()
+        .is_ok_and(|ctx| crate::ui::pointer_over_ui(ctx));
+    if mouse_scroll.delta.y != 0.0 && !over_ui {
+        // Wheels and touchpads report lines or pixels depending on device and
+        // compositor (hi-res wheels on Wayland send pixels); normalise to lines.
+        let lines = mouse_scroll.to_lines(&pixels_per_line).delta.y;
+        let from = zoom.target.unwrap_or(ortho.scale);
+        zoom.target = Some(zoomed_scale(from, lines));
+    }
+
+    let Some(target) = zoom.target else {
+        return;
+    };
+
+    // Anchor at the cursor, unless a focus glide or follow owns the camera
+    // (then zoom about the centre, which is what it keeps on the target).
+    let following = focus.target_position.is_some() || focus.follow.is_some();
+    if !following && cursor.is_some() {
+        zoom.anchor_px = cursor;
+    }
+
     let old_scale = ortho.scale;
-    ortho.scale = zoomed_scale(old_scale, lines);
+    let new_scale = if (target / old_scale).ln().abs() < 1e-3 {
+        zoom.target = None;
+        target
+    } else {
+        eased_scale(old_scale, target, time.delta_secs())
+    };
+    ortho.scale = new_scale;
 
-    // Zoom toward the cursor, unless a focus animation or follow owns the camera.
-    if focus.target_position.is_none()
-        && focus.follow.is_none()
-        && let Some(cursor) = window_query.single().ok().and_then(|w| w.cursor_position())
-        && let Ok(anchor) = camera.viewport_to_world_2d(global_transform, cursor)
-    {
-        let pos = zoom_about(
-            transform.translation.truncate(),
-            anchor,
-            old_scale,
-            ortho.scale,
-        );
+    if !following && let (Some(anchor_px), Some(window)) = (zoom.anchor_px, window) {
+        let camera_pos = transform.translation.truncate();
+        let anchor = window_to_world(anchor_px, camera_pos, old_scale, window.size());
+        let pos = zoom_about(camera_pos, anchor, old_scale, new_scale);
         transform.translation.x = pos.x;
         transform.translation.y = pos.y;
     }

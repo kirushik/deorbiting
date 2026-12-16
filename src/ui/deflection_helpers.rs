@@ -72,6 +72,21 @@ impl DeflectionMethod {
         }
     }
 
+    /// Keyboard shortcut and its label. The keys mirror the card's grid:
+    /// instant methods on I / K / , (left column), continuous on O / L / .
+    /// (right column), top to bottom, under the right hand while the left
+    /// pans with WASD.
+    pub fn hotkey(&self) -> (KeyCode, &'static str) {
+        match self {
+            DeflectionMethod::Kinetic => (KeyCode::KeyI, "I"),
+            DeflectionMethod::Nuclear => (KeyCode::KeyK, "K"),
+            DeflectionMethod::NuclearSplit => (KeyCode::Comma, ","),
+            DeflectionMethod::IonBeam => (KeyCode::KeyO, "O"),
+            DeflectionMethod::LaserAblation => (KeyCode::KeyL, "L"),
+            DeflectionMethod::SolarSail => (KeyCode::Period, "."),
+        }
+    }
+
     /// One-line explanation shown on hover.
     pub fn description(&self) -> &'static str {
         match self {

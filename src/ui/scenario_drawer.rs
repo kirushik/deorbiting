@@ -159,6 +159,7 @@ pub fn scenario_drawer_keyboard(
             box_state.active = false;
         } else if placement.active {
             placement.active = false;
+            placement.dragging = false;
         } else if drawer_state.open {
             drawer_state.open = false;
         } else {
