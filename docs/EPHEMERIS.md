@@ -35,6 +35,7 @@ The simulation uses a **heliocentric 2D frame**:
 - **Coordinates:** `x,y` in meters
 
 All bodies (planets and major moons) are provided in this same heliocentric frame for simplicity.
+The frame is not inertial, so gravity includes the indirect term (see PHYSICS.md, Gravity Model).
 
 ### J2000 Epoch Constants
 ```rust
@@ -190,7 +191,7 @@ let moon_orbit = KeplerOrbit {
 
 | Body    | a (AU)    | a (m)           | e       | ω (deg)  | M₀ (deg) | n (°/day) | Mass (kg)      |
 |---------|-----------|-----------------|---------|----------|----------|-----------|----------------|
-| Sun     | 0         | 0               | 0       | 0        | 0        | 0         | 1.989e30       |
+| Sun     | 0         | 0               | 0       | 0        | 0        | 0         | 1.98841e30 (GM_SUN / G) |
 | Mercury | 0.387     | 5.791e10        | 0.2056  | 29.12    | 174.79   | 4.0923    | 3.302e23       |
 | Venus   | 0.723     | 1.082e11        | 0.0068  | 54.85    | 50.42    | 1.6021    | 4.869e24       |
 | Earth   | 1.000     | 1.496e11        | 0.0167  | 102.94   | 357.53   | 0.9856    | 5.972e24       |

@@ -18,8 +18,9 @@ pub enum InputSystemSet {
 /// Gravitational constant (m³·kg⁻¹·s⁻²)
 pub const G: f64 = 6.67430e-11;
 
-/// Sun's mass in kilograms
-pub const SUN_MASS: f64 = 1.989e30;
+/// Sun's mass in kilograms, derived from [`GM_SUN`] (which is measured far
+/// more precisely than G or the mass alone) so `G * SUN_MASS == GM_SUN`.
+pub const SUN_MASS: f64 = GM_SUN / G;
 
 /// Sun's standard gravitational parameter GM (m³/s²)
 /// This is G * Sun_mass, pre-computed for efficiency.

@@ -39,15 +39,15 @@ pub static EARTH_COLLISION: Scenario = Scenario {
 
 /// Scenario 2: Apophis Flyby (Gravity Assist Demo)
 ///
-/// Simulates a close Earth approach similar to Apophis (2029 flyby).
-/// The asteroid passes close to Earth, demonstrating gravitational deflection.
-/// Shows how close encounters change orbital parameters.
+/// A close Earth approach similar to Apophis (2029 flyby): an Earth-crossing
+/// orbit passing Earth at 1.5 lunar distances in 30 days (see
+/// `apophis_flyby_state`). Shows how close encounters change orbits.
 pub static APOPHIS_FLYBY: Scenario = Scenario {
     id: "apophis_flyby",
     name: "Apophis Flyby",
-    description: "Close Earth approach. Watch gravity bend the trajectory.",
-    asteroid_pos: None, // Computed dynamically: ahead of Earth, outside orbit
-    asteroid_vel: None, // Computed dynamically: retrograde with inward component
+    description: "Passes Earth at 1.5 lunar distances in 30 days. Watch gravity bend its orbit.",
+    asteroid_pos: None, // Computed dynamically: back from the encounter
+    asteroid_vel: None, // Computed dynamically
     asteroid_mass: 5e9, // ~100m diameter (inspired by Apophis scale)
     asteroid_radius: 2.0,
     start_time: None,

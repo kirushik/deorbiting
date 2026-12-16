@@ -192,39 +192,30 @@ pub fn compute_orbital_elements(pos: DVec2, vel: DVec2, gm: f64) -> Option<Orbit
 
 /// Determine trajectory outcome from prediction results.
 ///
-/// Classifies the trajectory into one of three outcomes:
-/// - Collision: if prediction ended in collision
-/// - Escape: if specific orbital energy E > 0 and moving outward
-/// - Stable orbit: if E < 0 and completed prediction without collision
+/// - Collision: the forecast hit a body, given as `(body, time, speed
+///   relative to the body)`.
+/// - Escape: the orbit is hyperbolic and the forecast found no collision.
+/// - Stable orbit: bound, and no collision over the whole forecast.
 ///
-/// # Arguments
-/// * `initial_pos` - Starting position (meters from Sun)
-/// * `initial_vel` - Starting velocity (m/s)
-/// * `ends_in_collision` - Whether prediction ended in collision
-/// * `collision_target` - Body hit (if collision)
-/// * `final_pos` - Final position from prediction
-/// * `final_vel` - Final velocity from prediction
-/// * `prediction_start_time` - Simulation time when prediction started (seconds since J2000)
-/// * `prediction_time_span` - How long the prediction ran (seconds)
-/// * `impact_velocity` - Velocity at impact (if collision)
+/// Until the forecast is `complete` (reached its horizon or ended), only a
+/// collision is certain: a hit could still be found further ahead, so the
+/// outcome is `InProgress`.
 pub fn detect_outcome(
     initial_pos: DVec2,
     initial_vel: DVec2,
-    ends_in_collision: bool,
-    collision_target: Option<CelestialBodyId>,
-    _final_pos: DVec2,
-    final_vel: DVec2,
-    prediction_start_time: f64,
-    prediction_time_span: f64,
-    impact_velocity: Option<f64>,
+    collision: Option<(CelestialBodyId, f64, f64)>,
+    complete: bool,
 ) -> TrajectoryOutcome {
     // Case 1: Collision detected
-    if ends_in_collision && let Some(body) = collision_target {
+    if let Some((body_hit, impact_time, impact_velocity)) = collision {
         return TrajectoryOutcome::Collision {
-            body_hit: body,
-            impact_time: prediction_start_time + prediction_time_span,
-            impact_velocity: impact_velocity.unwrap_or(final_vel.length()),
+            body_hit,
+            impact_time,
+            impact_velocity,
         };
+    }
+    if !complete {
+        return TrajectoryOutcome::InProgress;
     }
 
     // Compute orbital elements from initial state (relative to Sun)
@@ -243,22 +234,15 @@ pub fn detect_outcome(
         };
     }
 
-    // Case 3: Bound orbit
-    // Consider it "stable" if we've simulated a significant portion of the orbit
-    // without collision
+    // Case 3: Bound orbit, no collision over the whole forecast
     if let Some(period) = elements.period {
-        // We consider the orbit characterized if we've simulated at least 10%
-        // of the period or 30 days, whichever is smaller
-        let min_time = (period * 0.1).min(30.0 * 86400.0);
-        if prediction_time_span >= min_time {
-            return TrajectoryOutcome::StableOrbit {
-                semi_major_axis: elements.semi_major_axis,
-                eccentricity: elements.eccentricity,
-                period,
-                perihelion: elements.perihelion(),
-                aphelion: elements.aphelion(),
-            };
-        }
+        return TrajectoryOutcome::StableOrbit {
+            semi_major_axis: elements.semi_major_axis,
+            eccentricity: elements.eccentricity,
+            period,
+            perihelion: elements.perihelion(),
+            aphelion: elements.aphelion(),
+        };
     }
 
     // Still computing or not enough data
@@ -456,13 +440,12 @@ mod tests {
         let outcome = detect_outcome(
             pos,
             vel,
-            true,
-            Some(CelestialBodyId::Earth),
-            pos, // final pos doesn't matter for collision
-            vel,
-            start_time,
-            20.0 * 86400.0, // 20 days prediction span
-            Some(30_000.0),
+            Some((
+                CelestialBodyId::Earth,
+                start_time + 20.0 * 86400.0,
+                30_000.0,
+            )),
+            false,
         );
 
         match outcome {
@@ -487,18 +470,10 @@ mod tests {
         // Very high velocity -> hyperbolic
         let vel = DVec2::new(0.0, 50_000.0);
 
-        let outcome = detect_outcome(
-            pos,
-            vel,
-            false,
-            None,
-            DVec2::new(10.0 * AU_TO_METERS, 0.0),
-            vel,
-            0.0,             // start time
-            365.0 * 86400.0, // prediction span
-            None,
-        );
+        // Not until the forecast is complete: a planet might still be hit.
+        assert!(!detect_outcome(pos, vel, None, false).is_determined());
 
+        let outcome = detect_outcome(pos, vel, None, true);
         assert!(
             outcome.is_escape(),
             "Expected escape outcome, got {outcome:?}"
@@ -512,10 +487,10 @@ mod tests {
         let v_circular = (GM_SUN / r).sqrt();
         let vel = DVec2::new(0.0, v_circular);
 
-        // Simulate for 100 days (about 27% of a year)
-        let prediction_span = 100.0 * 86400.0;
+        // An unfinished forecast is not "safe" yet.
+        assert!(!detect_outcome(pos, vel, None, false).is_determined());
 
-        let outcome = detect_outcome(pos, vel, false, None, pos, vel, 0.0, prediction_span, None);
+        let outcome = detect_outcome(pos, vel, None, true);
 
         match outcome {
             TrajectoryOutcome::StableOrbit {

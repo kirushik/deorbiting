@@ -11,7 +11,7 @@ use std::time::Instant;
 use crate::asteroid::Asteroid;
 use crate::camera::{CameraState, RENDER_SCALE};
 use crate::continuous::{ContinuousDeflector, compute_continuous_thrust};
-use crate::ephemeris::{CelestialBodyId, Ephemeris, GravitySourcesWithId};
+use crate::ephemeris::{CelestialBodyId, Ephemeris, GravitySourcesFull, GravitySourcesWithId};
 use crate::input::DragState;
 use crate::physics::{
     PredictionConfig, compute_acceleration_from_full_sources, compute_adaptive_dt,
@@ -52,7 +52,8 @@ impl Plugin for PredictionPlugin {
 /// Configuration for trajectory prediction.
 #[derive(Resource)]
 pub struct PredictionSettings {
-    /// Maximum number of integration steps per prediction.
+    /// Maximum integration steps per asteroid in one run (on top of the CPU
+    /// budget); longer forecasts are continued over later frames.
     pub max_steps: usize,
     /// Maximum simulation time to predict (seconds).
     pub max_time: f64,
@@ -94,6 +95,8 @@ pub struct TrajectoryPath {
     pub ends_in_collision: bool,
     /// Body that would be hit (if collision predicted).
     pub collision_target: Option<CelestialBodyId>,
+    /// Speed relative to that body at impact (m/s).
+    pub impact_speed: Option<f64>,
     /// Classified trajectory outcome.
     pub outcome: crate::outcome::TrajectoryOutcome,
 }
@@ -115,6 +118,8 @@ pub struct PredictionState {
     last_selected: Option<Entity>,
     /// Last simulation time when prediction was calculated.
     last_sim_time: f64,
+    /// Some forecast hasn't reached its horizon yet: keep running every frame.
+    forecast_incomplete: bool,
 }
 
 impl PredictionState {
@@ -173,6 +178,7 @@ impl TrajectoryCache {
     /// - Entry exists for this entity
     /// - Has continuation state (not terminal)
     /// - Deflector configuration hasn't changed
+    #[cfg(test)]
     fn can_extend(&self, entity: Entity, deflector_hash: u64) -> bool {
         if let Some(entry) = self.entries.get(&entity) {
             entry.continuation.is_some()
@@ -181,13 +187,6 @@ impl TrajectoryCache {
         } else {
             false
         }
-    }
-
-    /// Get the continuation state for an entity.
-    fn get_continuation(&self, entity: Entity) -> Option<&ContinuationState> {
-        self.entries
-            .get(&entity)
-            .and_then(|e| e.continuation.as_ref())
     }
 
     /// Invalidate the cache for a specific entity.
@@ -222,12 +221,13 @@ impl TrajectoryCache {
         entry.is_terminal = false;
     }
 
-    /// Mark the trajectory for an entity as terminal (collision or escape reached).
-    fn mark_terminal(&mut self, entity: Entity) {
-        if let Some(entry) = self.entries.get_mut(&entity) {
-            entry.is_terminal = true;
-            entry.continuation = None;
-        }
+    /// Record that an entity's forecast ended (collision or escape): it is
+    /// kept as is until the asteroid or its deflectors change.
+    fn store_terminal(&mut self, entity: Entity, deflector_hash: u64) {
+        let entry = self.entries.entry(entity).or_default();
+        entry.is_terminal = true;
+        entry.continuation = None;
+        entry.deflector_hash = deflector_hash;
     }
 }
 
@@ -352,7 +352,9 @@ fn count_prediction_frames(mut state: ResMut<PredictionState>) {
 
 /// Run condition: should we run prediction this frame?
 fn should_run_prediction(state: Res<PredictionState>, settings: Res<PredictionSettings>) -> bool {
-    state.needs_update || state.frame_counter >= settings.update_interval
+    state.needs_update
+        || state.forecast_incomplete
+        || state.frame_counter >= settings.update_interval
 }
 
 /// Find the celestial body whose gravity dominates at a given position.
@@ -403,19 +405,18 @@ fn find_dominant_body_from_sources(
 
 /// Compute trajectory prediction for ALL asteroids.
 ///
-/// Uses Velocity Verlet, like the live simulation, with coarser steps (see
-/// `PredictionConfig`): fast enough for interactive use and accurate enough
-/// for visualization.
+/// Uses Velocity Verlet with an adaptive step (see `PredictionConfig`): far
+/// cheaper than the live IAS15 integration and close enough to it for the
+/// forecast to tell a hit from a miss.
 ///
-/// # Incremental Extension
-/// When not dragging, uses TrajectoryCache to extend trajectories incrementally.
-/// This enables efficient computation of very long trajectories (12+ years)
-/// while maintaining responsive updates during drag operations.
+/// Each run spends a CPU budget ([`PredictionBudget`]) and keeps the
+/// integrator state in [`TrajectoryCache`]; the next run continues from there
+/// until the forecast reaches `max_time` ahead or ends (collision, escape).
+/// Until then the outcome stays `InProgress`, and runs happen every frame.
 #[allow(clippy::too_many_arguments)]
 fn predict_trajectory(
     mut asteroids: Query<(Entity, &BodyState, &mut TrajectoryPath), With<Asteroid>>,
     deflectors: Query<(Entity, &ContinuousDeflector)>,
-    selected: Res<SelectedBody>,
     ephemeris: Res<Ephemeris>,
     sim_time: Res<SimulationTime>,
     settings: Res<PredictionSettings>,
@@ -426,199 +427,158 @@ fn predict_trajectory(
     position_drag: Res<DragState>,
     camera: Res<CameraState>,
 ) {
-    // Check if we're in interactive drag mode (either position or velocity)
-    let is_dragging = velocity_drag.dragging || position_drag.dragging.is_some();
-
-    // Determine which entity is being dragged (if any)
-    let dragging_entity = position_drag.dragging;
-
-    // Get the selected asteroid entity (for potential future prioritization)
-    let _selected_entity = match selected.body {
-        Some(SelectableBody::Asteroid(entity)) => Some(entity),
-        _ => None,
-    };
+    // Only the asteroid being dragged has to be recomputed every frame.
+    let drag_target = velocity_drag
+        .target
+        .filter(|_| velocity_drag.dragging)
+        .or(position_drag.dragging);
 
     for entity in std::mem::take(&mut state.changed_asteroids) {
         cache.invalidate_entity(entity);
     }
 
-    // Collect all asteroid entities for cache cleanup
     let all_entities: Vec<Entity> = asteroids.iter().map(|(e, _, _)| e).collect();
     cache.cleanup_stale_entries(&all_entities);
 
-    // If nothing to process, just update state
+    state.needs_update = false;
+    state.frame_counter = 0;
+    state.last_sim_time = sim_time.current;
+    state.forecast_incomplete = false;
     if all_entities.is_empty() {
-        state.needs_update = false;
-        state.frame_counter = 0;
-        state.last_sim_time = sim_time.current;
         return;
     }
 
-    // Get total step budget and divide among asteroids
-    let total_budget = budget.get_extension_budget();
-    let per_asteroid_budget = (total_budget / all_entities.len()).max(500);
+    let per_asteroid_budget = (budget.get_extension_budget() / all_entities.len())
+        .max(500)
+        .min(settings.max_steps);
+    // Store every 2nd step (~3000 points per orbit), fewer when zoomed out.
+    let point_interval = (2.0 * (camera.zoom as f64).sqrt()).clamp(2.0, 8.0) as usize;
+    let end_t = sim_time.current + settings.max_time;
 
-    // Process each asteroid
     for (entity, body_state, mut trajectory) in asteroids.iter_mut() {
-        // Skip if velocity is essentially zero
-        if body_state.vel.length() < 1.0 {
-            trajectory.points.clear();
+        let is_dragging = drag_target == Some(entity);
+        if is_dragging {
             cache.invalidate_entity(entity);
-            continue;
         }
 
-        // Is this asteroid being dragged?
-        let is_this_dragging =
-            is_dragging && (dragging_entity == Some(entity) || velocity_drag.dragging);
-
-        // Collect deflector info for this asteroid
         let deflector_snapshot: Vec<ContinuousDeflector> = deflectors
             .iter()
             .filter(|(_, d)| d.target == entity)
             .map(|(_, d)| d.clone())
             .collect();
-
         let deflector_hash = compute_deflector_hash(&deflector_snapshot);
 
-        // Determine if we can use the cache for incremental extension
-        // Cache remains valid as long as: not dragging, deflectors unchanged, not terminal
-        let can_extend_cache = !is_this_dragging && cache.can_extend(entity, deflector_hash);
+        let cached = cache
+            .entries
+            .get(&entity)
+            .filter(|e| e.deflector_hash == deflector_hash)
+            .cloned();
 
-        if can_extend_cache {
-            // Incremental extension: prune old points and continue from cached state
+        // A forecast that already ended (collision, escape) stays valid.
+        if cached.as_ref().is_some_and(|e| e.is_terminal) {
             prune_old_points(&mut trajectory, sim_time.current);
+            continue;
+        }
 
-            // Get the continuation state
-            let continuation = cache.get_continuation(entity).unwrap().clone();
-            let steps_before = continuation.steps;
-
-            // Time the prediction
-            let start_time = Instant::now();
-
-            // Extend trajectory from where we left off
-            let result = predict_with_verlet_continue(
-                entity,
-                body_state,
-                &ephemeris,
-                &settings,
-                &mut trajectory,
-                camera.zoom,
-                &deflector_snapshot,
-                continuation,
-                per_asteroid_budget,
-                sim_time.current,
-            );
-
-            // Update budget with measured performance
-            let elapsed_micros = start_time.elapsed().as_micros() as f64;
-            let steps_taken = result
-                .continuation
-                .as_ref()
-                .map(|c| c.steps - steps_before)
-                .unwrap_or(0);
-            budget.update_cost(steps_taken, elapsed_micros);
-
-            // Update cache with new continuation state
-            if let Some(new_continuation) = result.continuation {
-                cache.store_continuation(
-                    entity,
-                    new_continuation,
-                    deflector_hash,
+        let mut forecast = match cached.and_then(|e| e.continuation) {
+            Some(continuation) => {
+                prune_old_points(&mut trajectory, sim_time.current);
+                continuation
+            }
+            None => {
+                trajectory.points.clear();
+                trajectory.ends_in_collision = false;
+                trajectory.collision_target = None;
+                trajectory.impact_speed = None;
+                trajectory.points.push(TrajectoryPoint {
+                    pos: body_state.pos,
+                    time: sim_time.current,
+                    dominant_body: find_dominant_body(body_state.pos, sim_time.current, &ephemeris),
+                });
+                let thrust = thrust_fn(entity, body_state.mass, &deflector_snapshot);
+                ContinuationState::start(
+                    body_state.pos,
+                    body_state.vel,
                     sim_time.current,
-                );
+                    &ephemeris,
+                    if is_dragging {
+                        PredictionConfig::for_dragging().initial_dt
+                    } else {
+                        PredictionConfig::default().initial_dt
+                    },
+                    &thrust,
+                )
             }
-            if result.is_terminal {
-                cache.mark_terminal(entity);
-            }
+        };
+
+        let config = if is_dragging {
+            PredictionConfig::for_dragging()
         } else {
-            // Full recomputation
-            trajectory.points.clear();
-            trajectory.ends_in_collision = false;
-            trajectory.collision_target = None;
+            PredictionConfig::default()
+        };
+        let thrust = thrust_fn(entity, body_state.mass, &deflector_snapshot);
 
-            // Store starting point with dominant body calculation (for coloring)
-            let start_dominant = find_dominant_body(body_state.pos, sim_time.current, &ephemeris);
-            trajectory.points.push(TrajectoryPoint {
-                pos: body_state.pos,
-                time: sim_time.current,
-                dominant_body: start_dominant,
-            });
+        let steps_before = forecast.steps;
+        let started = Instant::now();
+        let end = integrate_forecast(
+            &mut forecast,
+            &ephemeris,
+            &config,
+            end_t,
+            per_asteroid_budget,
+            point_interval,
+            &thrust,
+            &mut trajectory.points,
+        );
+        budget.update_cost(
+            forecast.steps - steps_before,
+            started.elapsed().as_micros() as f64,
+        );
 
-            // Time the prediction
-            let start_time = Instant::now();
-
-            // Run prediction (either dragging mode or full recompute)
-            let result = predict_with_verlet_full(
-                entity,
-                body_state,
-                &ephemeris,
-                sim_time.current,
-                &settings,
-                &mut trajectory,
-                is_this_dragging,
-                camera.zoom,
-                &deflector_snapshot,
-            );
-
-            // Update budget with measured performance
-            let elapsed_micros = start_time.elapsed().as_micros() as f64;
-            let steps_taken = result.continuation.as_ref().map(|c| c.steps).unwrap_or(0);
-            budget.update_cost(steps_taken, elapsed_micros);
-
-            // Update cache if not dragging
-            if !is_this_dragging {
-                if let Some(continuation) = result.continuation {
+        let complete = match end {
+            ForecastEnd::Running => {
+                if is_dragging {
+                    cache.invalidate_entity(entity);
+                } else {
                     cache.store_continuation(
                         entity,
-                        continuation,
+                        forecast.clone(),
                         deflector_hash,
                         sim_time.current,
                     );
                 }
-                if result.is_terminal {
-                    cache.mark_terminal(entity);
-                }
-            } else {
-                cache.invalidate_entity(entity);
+                forecast.sim_t >= end_t
             }
+            ForecastEnd::Collision {
+                body,
+                relative_speed,
+            } => {
+                trajectory.ends_in_collision = true;
+                trajectory.collision_target = Some(body);
+                trajectory.impact_speed = Some(relative_speed);
+                if !is_dragging {
+                    cache.store_terminal(entity, deflector_hash);
+                }
+                true
+            }
+            ForecastEnd::EscapeOrCrash => {
+                if !is_dragging {
+                    cache.store_terminal(entity, deflector_hash);
+                }
+                true
+            }
+        };
+        if !complete && !is_dragging {
+            state.forecast_incomplete = true;
         }
 
-        // Compute trajectory outcome
-        let prediction_time_span = trajectory
-            .points
-            .last()
-            .map(|p| p.time - sim_time.current)
-            .unwrap_or(0.0);
-
-        let (final_pos, final_vel) = trajectory
-            .points
-            .last()
-            .map(|p| (p.pos, body_state.vel)) // Approximate final velocity
-            .unwrap_or((body_state.pos, body_state.vel));
-
-        let impact_velocity = if trajectory.ends_in_collision {
-            Some(body_state.vel.length()) // Approximate
-        } else {
-            None
-        };
-
-        trajectory.outcome = crate::outcome::detect_outcome(
-            body_state.pos,
-            body_state.vel,
-            trajectory.ends_in_collision,
-            trajectory.collision_target,
-            final_pos,
-            final_vel,
-            sim_time.current,
-            prediction_time_span,
-            impact_velocity,
-        );
+        let collision = trajectory.collision_target.and_then(|body| {
+            let time = trajectory.points.last()?.time;
+            Some((body, time, trajectory.impact_speed.unwrap_or(0.0)))
+        });
+        trajectory.outcome =
+            crate::outcome::detect_outcome(body_state.pos, body_state.vel, collision, complete);
     }
-
-    // Mark prediction as up-to-date
-    state.needs_update = false;
-    state.frame_counter = 0;
-    state.last_sim_time = sim_time.current;
 }
 
 /// Prune trajectory points that are in the past (before current simulation time).
@@ -638,327 +598,190 @@ fn prune_old_points(trajectory: &mut TrajectoryPath, current_time: f64) {
     }
 }
 
-/// Result of trajectory prediction including continuation state.
-struct PredictionResult {
-    /// Continuation state for incremental extension (None if terminal)
-    continuation: Option<ContinuationState>,
-    /// Whether trajectory reached a terminal state (collision or escape)
-    is_terminal: bool,
+/// How a forecast run ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ForecastEnd {
+    /// Hit the step or time limit; the forecast can be continued.
+    Running,
+    /// Hit a body, at `relative_speed` (m/s) relative to it.
+    Collision {
+        body: CelestialBodyId,
+        relative_speed: f64,
+    },
+    /// Left the Solar System or fell into the Sun.
+    EscapeOrCrash,
 }
 
-/// Predict trajectory using Velocity Verlet integrator with adaptive timestep (full recomputation).
-///
-/// Uses the same physics-based adaptive timestep as live simulation, ensuring
-/// predicted trajectories match actual behavior. Zoom level only affects
-/// point storage density (visual smoothness), not integration accuracy.
-///
-/// Includes continuous thrust from active deflectors in the acceleration
-/// calculation for accurate prediction of deflected trajectories.
-///
-/// # Optimization Note
-/// This function uses unified ephemeris queries (`get_gravity_sources_full`) to
-/// fetch position, GM, and collision radius in a single pass. This reduces
-/// ephemeris interpolations from 24 per step to 8, yielding ~3x speedup.
-///
-/// Returns a `PredictionResult` with continuation state for incremental extension.
-#[allow(clippy::too_many_arguments)]
-fn predict_with_verlet_full(
-    target_entity: Entity,
-    body_state: &BodyState,
-    ephemeris: &Ephemeris,
-    start_time: f64,
-    settings: &PredictionSettings,
-    trajectory: &mut TrajectoryPath,
-    is_dragging: bool,
-    zoom: f32,
+/// Upper bound on an asteroid's speed relative to a planet, on top of its own
+/// heliocentric speed (Mercury's orbital speed is ~48 km/s).
+const MAX_BODY_SPEED: f64 = 50_000.0;
+
+/// Longest step that cannot jump over any body's collision sphere.
+fn proximity_dt_cap(pos: DVec2, speed: f64, sources: &GravitySourcesFull) -> f64 {
+    let closing_speed = speed + MAX_BODY_SPEED;
+    sources
+        .iter()
+        .filter(|s| s.collision_radius > 0.0 && s.id != CelestialBodyId::Sun)
+        .map(|s| ((s.pos - pos).length() - s.collision_radius).max(1e3) * 0.5 / closing_speed)
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Continuous-thrust acceleration from `deflectors` on the asteroid `target`.
+fn thrust_fn(
+    target: Entity,
+    mass: f64,
     deflectors: &[ContinuousDeflector],
-) -> PredictionResult {
-    // Use physics-based adaptive timestep with config appropriate for prediction
-    let config = if is_dragging {
-        PredictionConfig::for_dragging()
-    } else {
-        PredictionConfig::default()
-    };
-
-    // Zoom only affects point storage density (visual smoothness)
-    // - Low zoom (zoomed in): store more points for smooth curves
-    // - High zoom (zoomed out): store fewer points
-    let zoom_scale = (zoom as f64).sqrt().clamp(0.1, 10.0);
-    let base_point_interval = if is_dragging { 4 } else { 2 };
-    let point_interval = ((base_point_interval as f64 * zoom_scale) as usize).max(1);
-
-    let mut pos = body_state.pos;
-    let mut vel = body_state.vel;
-    let mut sim_t = start_time;
-    let end_t = start_time + settings.max_time;
-    let asteroid_mass = body_state.mass;
-    let has_deflectors = !deflectors.is_empty();
-
-    // Helper to add continuous thrust to gravity acceleration
-    let add_thrust = |gravity_acc: DVec2, pos: DVec2, vel: DVec2, sim_t: f64| -> DVec2 {
-        if !has_deflectors {
-            gravity_acc
-        } else {
-            let deflector_refs: Vec<(Entity, &ContinuousDeflector)> = deflectors
-                .iter()
-                .map(|d| (Entity::PLACEHOLDER, d))
-                .collect();
-            let thrust_acc = compute_continuous_thrust(
-                target_entity,
-                pos,
-                vel,
-                asteroid_mass,
-                sim_t,
-                &deflector_refs,
-            );
-            gravity_acc + thrust_acc
+) -> impl Fn(DVec2, DVec2, f64) -> DVec2 + '_ {
+    move |pos, vel, t| {
+        if deflectors.is_empty() {
+            return DVec2::ZERO;
         }
-    };
+        let refs: Vec<(Entity, &ContinuousDeflector)> = deflectors
+            .iter()
+            .map(|d| (Entity::PLACEHOLDER, d))
+            .collect();
+        compute_continuous_thrust(target, pos, vel, mass, t, &refs)
+    }
+}
 
-    // Initialize with first acceleration using unified query
-    let initial_sources = ephemeris.get_gravity_sources_full(sim_t);
-    let mut acc = add_thrust(
-        compute_acceleration_from_full_sources(pos, &initial_sources),
+impl ContinuationState {
+    /// Integrator state at the start of a forecast.
+    fn start(
+        pos: DVec2,
+        vel: DVec2,
+        time: f64,
+        ephemeris: &Ephemeris,
+        initial_dt: f64,
+        thrust: &dyn Fn(DVec2, DVec2, f64) -> DVec2,
+    ) -> Self {
+        let sources = ephemeris.get_gravity_sources_full(time);
+        let acc = compute_acceleration_from_full_sources(pos, &sources) + thrust(pos, vel, time);
+        let dt = initial_dt.min(proximity_dt_cap(pos, vel.length(), &sources));
+        Self {
+            pos,
+            vel,
+            acc,
+            dt,
+            sim_t: time,
+            steps: 0,
+        }
+    }
+}
+
+/// Advance a forecast by at most `step_limit` Velocity Verlet steps, stopping
+/// at `end_t` or a terminal event. Stores every `point_interval`-th step, and
+/// the final point of a collision, in `points`.
+#[allow(clippy::too_many_arguments)]
+fn integrate_forecast(
+    state: &mut ContinuationState,
+    ephemeris: &Ephemeris,
+    config: &PredictionConfig,
+    end_t: f64,
+    step_limit: usize,
+    point_interval: usize,
+    thrust: &dyn Fn(DVec2, DVec2, f64) -> DVec2,
+    points: &mut Vec<TrajectoryPoint>,
+) -> ForecastEnd {
+    let point_interval = point_interval.max(1);
+    for _ in 0..step_limit {
+        if state.sim_t >= end_t {
+            break;
+        }
+        let dt = state.dt;
+        let pos = state.pos + state.vel * dt + state.acc * (0.5 * dt * dt);
+        let time = state.sim_t + dt;
+
+        let sources = ephemeris.get_gravity_sources_full(time);
+        let gravity = compute_gravity_full(pos, &sources);
+        let vel_approx = state.vel + state.acc * dt;
+        let acc = gravity.acceleration + thrust(pos, vel_approx, time);
+        let vel = state.vel + (state.acc + acc) * (0.5 * dt);
+
+        let next_dt = compute_adaptive_dt(
+            state.acc,
+            acc,
+            dt,
+            config.min_dt,
+            config.max_dt,
+            config.epsilon,
+        );
+        state.dt = next_dt
+            .min(proximity_dt_cap(pos, vel.length(), &sources))
+            .max(config.min_dt);
+        state.pos = pos;
+        state.vel = vel;
+        state.acc = acc;
+        state.sim_t = time;
+        state.steps += 1;
+
+        if let Some(body) = gravity.collision {
+            points.push(TrajectoryPoint {
+                pos,
+                time,
+                dominant_body: Some(body),
+            });
+            let body_vel = ephemeris
+                .get_velocity_by_id(body, time)
+                .unwrap_or(DVec2::ZERO);
+            return ForecastEnd::Collision {
+                body,
+                relative_speed: (vel - body_vel).length(),
+            };
+        }
+
+        if state.steps.is_multiple_of(point_interval) {
+            points.push(TrajectoryPoint {
+                pos,
+                time,
+                dominant_body: gravity.dominant_body,
+            });
+        }
+
+        if pos.length() > ESCAPE_DISTANCE || pos.length() < CRASH_DISTANCE {
+            return ForecastEnd::EscapeOrCrash;
+        }
+    }
+    ForecastEnd::Running
+}
+
+/// Forecast an asteroid's path with no deflectors, as the app does.
+///
+/// Runs to `duration` seconds after `start_time` or the first collision or
+/// escape. Returns the stored points and how the forecast ended. For tests
+/// and analysis tools.
+pub fn forecast_path(
+    pos: DVec2,
+    vel: DVec2,
+    start_time: f64,
+    duration: f64,
+    ephemeris: &Ephemeris,
+) -> (Vec<TrajectoryPoint>, ForecastEnd) {
+    let config = PredictionConfig::default();
+    let no_thrust = |_: DVec2, _: DVec2, _: f64| DVec2::ZERO;
+    let mut state = ContinuationState::start(
         pos,
         vel,
-        sim_t,
+        start_time,
+        ephemeris,
+        config.initial_dt,
+        &no_thrust,
     );
-    let mut dt = config.initial_dt;
-
-    let mut step = 0;
-    let max_steps = if is_dragging {
-        1000
-    } else {
-        settings.max_steps
-    };
-
-    while step < max_steps && sim_t < end_t {
-        // Velocity Verlet integration
-        // Step 1: Position update
-        let pos_new = pos + vel * dt + acc * (0.5 * dt * dt);
-        let new_time = sim_t + dt;
-
-        // Step 2: Get all gravity data in ONE ephemeris lookup
-        let sources = ephemeris.get_gravity_sources_full(new_time);
-
-        // Step 3: Compute acceleration, dominant body, and collision in ONE pass
-        let gravity_result = compute_gravity_full(pos_new, &sources);
-
-        // Add continuous thrust if present
-        let vel_approx = vel + acc * dt; // First-order velocity approximation
-        let acc_new = add_thrust(gravity_result.acceleration, pos_new, vel_approx, new_time);
-
-        // Step 4: Velocity update
-        let vel_new = vel + (acc + acc_new) * (0.5 * dt);
-
-        // Compute adaptive timestep using unified logic
-        let dt_new = compute_adaptive_dt(
-            acc,
-            acc_new,
-            dt,
-            config.min_dt,
-            config.max_dt,
-            config.epsilon,
-        );
-
-        // Update state
-        pos = pos_new;
-        vel = vel_new;
-        acc = acc_new;
-        sim_t = new_time;
-        dt = dt_new;
-        step += 1;
-
-        // Store points at interval with dominant body info (for coloring)
-        // Dominant body was already computed in gravity_result
-        if step % point_interval == 0 {
-            trajectory.points.push(TrajectoryPoint {
-                pos,
-                time: sim_t,
-                dominant_body: gravity_result.dominant_body,
-            });
-        }
-
-        // Check collision (already computed in gravity_result)
-        if let Some(body_id) = gravity_result.collision {
-            trajectory.ends_in_collision = true;
-            trajectory.collision_target = Some(body_id);
-            // Collision point: the collided body dominates
-            trajectory.points.push(TrajectoryPoint {
-                pos,
-                time: sim_t,
-                dominant_body: Some(body_id),
-            });
-            return PredictionResult {
-                continuation: None,
-                is_terminal: true,
-            };
-        }
-
-        // Check escape or crash (using centralized constants)
-        if pos.length() > ESCAPE_DISTANCE || pos.length() < CRASH_DISTANCE {
-            return PredictionResult {
-                continuation: None,
-                is_terminal: true,
-            };
-        }
-    }
-
-    // Return continuation state for future extension
-    PredictionResult {
-        continuation: Some(ContinuationState {
-            pos,
-            vel,
-            acc,
-            dt,
-            sim_t,
-            steps: step,
-        }),
-        is_terminal: false,
-    }
-}
-
-/// Continue trajectory prediction from a cached state (incremental extension).
-///
-/// This function continues where a previous prediction left off, enabling
-/// efficient computation of very long trajectories over multiple frames.
-#[allow(clippy::too_many_arguments)]
-fn predict_with_verlet_continue(
-    target_entity: Entity,
-    body_state: &BodyState,
-    ephemeris: &Ephemeris,
-    settings: &PredictionSettings,
-    trajectory: &mut TrajectoryPath,
-    zoom: f32,
-    deflectors: &[ContinuousDeflector],
-    continuation: ContinuationState,
-    step_budget: usize,
-    now: f64,
-) -> PredictionResult {
-    let config = PredictionConfig::default();
-
-    // Zoom only affects point storage density (visual smoothness)
-    let zoom_scale = (zoom as f64).sqrt().clamp(0.1, 10.0);
-    let point_interval = ((2.0 * zoom_scale) as usize).max(1);
-
-    let mut pos = continuation.pos;
-    let mut vel = continuation.vel;
-    let mut acc = continuation.acc;
-    let mut dt = continuation.dt;
-    let mut sim_t = continuation.sim_t;
-    let mut step = continuation.steps;
-    // Keep the forecast max_time ahead of now. It is bounded by time, not by
-    // a total step count: the count since the cache was created only grows,
-    // so capping it froze the forecast once reached.
-    let end_t = now + settings.max_time;
-    let asteroid_mass = body_state.mass;
-    let has_deflectors = !deflectors.is_empty();
-
-    // Helper to add continuous thrust to gravity acceleration
-    let add_thrust = |gravity_acc: DVec2, pos: DVec2, vel: DVec2, sim_t: f64| -> DVec2 {
-        if !has_deflectors {
-            gravity_acc
-        } else {
-            let deflector_refs: Vec<(Entity, &ContinuousDeflector)> = deflectors
-                .iter()
-                .map(|d| (Entity::PLACEHOLDER, d))
-                .collect();
-            let thrust_acc = compute_continuous_thrust(
-                target_entity,
-                pos,
-                vel,
-                asteroid_mass,
-                sim_t,
-                &deflector_refs,
-            );
-            gravity_acc + thrust_acc
-        }
-    };
-
-    // Use the adaptive step budget from PredictionBudget
-    let max_steps_this_frame = step + step_budget;
-
-    while step < max_steps_this_frame && sim_t < end_t {
-        // Velocity Verlet integration
-        let pos_new = pos + vel * dt + acc * (0.5 * dt * dt);
-        let new_time = sim_t + dt;
-
-        // Get all gravity data in ONE ephemeris lookup
-        let sources = ephemeris.get_gravity_sources_full(new_time);
-
-        // Compute acceleration, dominant body, and collision in ONE pass
-        let gravity_result = compute_gravity_full(pos_new, &sources);
-
-        // Add continuous thrust if present
-        let vel_approx = vel + acc * dt;
-        let acc_new = add_thrust(gravity_result.acceleration, pos_new, vel_approx, new_time);
-
-        // Velocity update
-        let vel_new = vel + (acc + acc_new) * (0.5 * dt);
-
-        // Compute adaptive timestep
-        let dt_new = compute_adaptive_dt(
-            acc,
-            acc_new,
-            dt,
-            config.min_dt,
-            config.max_dt,
-            config.epsilon,
-        );
-
-        // Update state
-        pos = pos_new;
-        vel = vel_new;
-        acc = acc_new;
-        sim_t = new_time;
-        dt = dt_new;
-        step += 1;
-
-        // Store points at interval
-        if step.is_multiple_of(point_interval) {
-            trajectory.points.push(TrajectoryPoint {
-                pos,
-                time: sim_t,
-                dominant_body: gravity_result.dominant_body,
-            });
-        }
-
-        // Check collision
-        if let Some(body_id) = gravity_result.collision {
-            trajectory.ends_in_collision = true;
-            trajectory.collision_target = Some(body_id);
-            trajectory.points.push(TrajectoryPoint {
-                pos,
-                time: sim_t,
-                dominant_body: Some(body_id),
-            });
-            return PredictionResult {
-                continuation: None,
-                is_terminal: true,
-            };
-        }
-
-        // Check escape or crash (using centralized constants)
-        if pos.length() > ESCAPE_DISTANCE || pos.length() < CRASH_DISTANCE {
-            return PredictionResult {
-                continuation: None,
-                is_terminal: true,
-            };
-        }
-    }
-
-    // Return continuation state for future extension
-    PredictionResult {
-        continuation: Some(ContinuationState {
-            pos,
-            vel,
-            acc,
-            dt,
-            sim_t,
-            steps: step,
-        }),
-        is_terminal: false,
-    }
+    let mut points = vec![TrajectoryPoint {
+        pos,
+        time: start_time,
+        dominant_body: None,
+    }];
+    let end = integrate_forecast(
+        &mut state,
+        ephemeris,
+        &config,
+        start_time + duration,
+        usize::MAX,
+        1,
+        &no_thrust,
+        &mut points,
+    );
+    (points, end)
 }
 
 /// Draw trajectory using Bevy gizmos.
@@ -1298,7 +1121,7 @@ mod tests {
     }
 
     #[test]
-    fn test_trajectory_cache_mark_terminal() {
+    fn test_trajectory_cache_store_terminal() {
         let mut cache = TrajectoryCache::default();
         let entity = Entity::from_bits(1);
 
@@ -1314,7 +1137,7 @@ mod tests {
         cache.store_continuation(entity, continuation, 0, 0.0);
         assert!(cache.can_extend(entity, 0));
 
-        cache.mark_terminal(entity);
+        cache.store_terminal(entity, 0);
         // Terminal entries cannot be extended
         assert!(!cache.can_extend(entity, 0));
     }

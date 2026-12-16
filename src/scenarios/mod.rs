@@ -276,30 +276,7 @@ pub fn compute_scenario_asteroid_state(
             crate::asteroid::calculate_earth_intercept(ephemeris, time)
         }
 
-        "apophis_flyby" => {
-            // Dynamic: Close Earth flyby trajectory
-            // Position slightly ahead and outside Earth's orbit
-            let earth_pos = ephemeris
-                .get_position_by_id(CelestialBodyId::Earth, time)
-                .unwrap_or(DVec2::new(AU_TO_METERS, 0.0));
-            let earth_r = earth_pos.length();
-            let earth_angle = earth_pos.y.atan2(earth_pos.x);
-
-            // 5° ahead of Earth, slightly outside
-            let flyby_angle = earth_angle + 0.09; // ~5°
-            let flyby_r = earth_r * 1.02; // 2% outside Earth orbit
-
-            let pos = DVec2::new(flyby_r * flyby_angle.cos(), flyby_r * flyby_angle.sin());
-
-            // Retrograde velocity with slight inward component for close approach
-            let v_circular = (GM_SUN / flyby_r).sqrt();
-            let tangent = DVec2::new(-flyby_angle.sin(), flyby_angle.cos());
-            let radial = DVec2::new(flyby_angle.cos(), flyby_angle.sin());
-            // Retrograde + slight inward = close flyby
-            let vel = -tangent * v_circular * 0.98 - radial * 1500.0;
-
-            (pos, vel)
-        }
+        "apophis_flyby" => apophis_flyby_state(ephemeris, time),
 
         "jupiter_slingshot" => {
             // Dynamic: Gravity assist at Jupiter
@@ -401,6 +378,52 @@ pub fn compute_scenario_asteroid_state(
             (None, None) => crate::asteroid::calculate_earth_intercept(ephemeris, time),
         },
     }
+}
+
+/// Days from the scenario start to the Apophis flyby's closest approach.
+pub const APOPHIS_DAYS_TO_FLYBY: f64 = 30.0;
+/// Closest approach of the Apophis flyby, in lunar distances. Earth's
+/// collision sphere (50 Earth radii) is ~0.8 lunar distances.
+pub const APOPHIS_MISS_LUNAR: f64 = 1.5;
+
+/// A prograde, Apophis-like orbit (0.77 × 1.13 AU) that passes Earth at
+/// [`APOPHIS_MISS_LUNAR`] in [`APOPHIS_DAYS_TO_FLYBY`] days at 5 km/s.
+///
+/// Built backwards from the encounter: the state at closest approach is
+/// propagated back under the Sun's gravity alone. (The previous set-up, a
+/// retrograde orbit next to Earth's, crossed Earth's path every half year
+/// and hit it within 2–5 years from most start dates.) Close encounters make
+/// later ones chaotic; this geometry (and 4 or 6 km/s) hit nothing over 15
+/// years from each of 24 start dates over four years, and stays outside
+/// Venus's orbit.
+fn apophis_flyby_state(ephemeris: &Ephemeris, time: f64) -> (DVec2, DVec2) {
+    use crate::types::GM_SUN;
+
+    let encounter = time + APOPHIS_DAYS_TO_FLYBY * 86_400.0;
+    let earth_pos = ephemeris
+        .get_position_by_id(CelestialBodyId::Earth, encounter)
+        .unwrap_or(DVec2::new(AU_TO_METERS, 0.0));
+    let earth_vel = ephemeris
+        .get_velocity_by_id(CelestialBodyId::Earth, encounter)
+        .unwrap_or(DVec2::new(0.0, (GM_SUN / AU_TO_METERS).sqrt()));
+
+    // Relative velocity 5 km/s, 195° from the outward radial: mostly inward,
+    // a little behind Earth's motion.
+    let angle = 195.0_f64.to_radians();
+    let direction = DVec2::from_angle(angle).rotate(earth_pos.normalize());
+    let mut pos = earth_pos + direction.perp() * APOPHIS_MISS_LUNAR * 384_400e3;
+    let mut vel = earth_vel + direction * 5_000.0;
+
+    // Back to the start, Velocity Verlet with negative steps.
+    let acc = |p: DVec2| -p * (GM_SUN / p.length().powi(3));
+    let dt = -600.0;
+    let steps = (APOPHIS_DAYS_TO_FLYBY * 86_400.0 / -dt).round() as usize;
+    for _ in 0..steps {
+        let a = acc(pos);
+        pos += vel * dt + a * (0.5 * dt * dt);
+        vel += (a + acc(pos)) * (0.5 * dt);
+    }
+    (pos, vel)
 }
 
 /// Get a scenario by ID.

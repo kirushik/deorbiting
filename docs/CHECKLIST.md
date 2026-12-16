@@ -404,11 +404,13 @@ A coding-focused, step-by-step checklist for implementing the orbital mechanics 
 Six scenarios designed for educational value (simplified for dramatic effect):
 
 - [x] **Earth Collision Course** (Default/Tutorial):
-  - [x] Asteroid 45° ahead of Earth, retrograde orbit → collision ~23 days
+  - [x] Asteroid ~177° ahead of Earth, retrograde orbit → collision ~90 days
   - [x] Camera centered on Earth, 2 AU field of view
   - [x] Time scale 10x
 - [x] **Apophis Flyby** (Gravity assist demo):
-  - [x] Close Earth approach (0.0002 AU / 30,000 km)
+  - [x] Close Earth approach: 1.5 lunar distances in 30 days, at 5 km/s, on a
+        prograde 0.77 × 1.13 AU orbit (Earth's collision sphere is ~0.8 lunar
+        distances); no impact for 15 years from any start date tested
   - [x] Shows orbital period change after encounter
   - [x] Camera centered on Earth, 0.1 AU close-up view
 - [x] **Jupiter Slingshot** (Classic gravity assist):

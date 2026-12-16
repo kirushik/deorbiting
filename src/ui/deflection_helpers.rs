@@ -9,7 +9,6 @@ use bevy_egui::egui;
 
 use crate::continuous::{ContinuousPayload, LaunchContinuousDeflectorEvent};
 use crate::interceptor::{DeflectionPayload, LaunchInterceptorEvent};
-use crate::types::BodyState;
 
 use super::icons;
 
@@ -137,20 +136,19 @@ pub fn calculate_flight_time_from_earth(asteroid_pos: DVec2, earth_pos: DVec2) -
 pub fn apply_deflection(
     target: Entity,
     method: DeflectionMethod,
-    asteroid_state: &BodyState,
     flight_time_seconds: f64,
     launch_events: &mut MessageWriter<LaunchInterceptorEvent>,
     continuous_launch_events: &mut MessageWriter<LaunchContinuousDeflectorEvent>,
 ) {
-    // Default direction: retrograde (opposite to velocity)
-    let direction = -asteroid_state.vel.normalize_or_zero();
+    // Retrograde, evaluated at arrival (see `LaunchInterceptorEvent::direction`).
+    let direction = None;
 
     match method {
         DeflectionMethod::Kinetic => {
             launch_events.write(LaunchInterceptorEvent {
                 target,
                 payload: DeflectionPayload::dart(),
-                direction: Some(direction),
+                direction,
                 flight_time: Some(flight_time_seconds),
             });
         }
@@ -158,7 +156,7 @@ pub fn apply_deflection(
             launch_events.write(LaunchInterceptorEvent {
                 target,
                 payload: DeflectionPayload::nuclear_default(),
-                direction: Some(direction),
+                direction,
                 flight_time: Some(flight_time_seconds),
             });
         }
@@ -166,7 +164,7 @@ pub fn apply_deflection(
             launch_events.write(LaunchInterceptorEvent {
                 target,
                 payload: DeflectionPayload::nuclear_split_default(),
-                direction: Some(direction),
+                direction,
                 flight_time: Some(flight_time_seconds),
             });
         }

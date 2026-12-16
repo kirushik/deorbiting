@@ -201,8 +201,9 @@ fn prediction_follows_the_asteroid_after_an_impact() {
         s.mass = 1e10;
         s.clone()
     };
-    // dv = beta * m * |v| / M: a tenth of the asteroid's speed, ~3 km/s,
-    // sideways. Over a day gravity bends the path by far less.
+    // dv = beta * m * |v_rel| / M, with the spacecraft at rest: a tenth of
+    // the asteroid's speed, ~3 km/s, sideways. Over a day gravity bends the
+    // path by far less.
     let sideways = before.vel.perp().normalize();
     app.world_mut().spawn(Interceptor {
         id: 0,
@@ -212,10 +213,11 @@ fn prediction_follows_the_asteroid_after_an_impact() {
         arrival_time: now,
         launch_position: DVec2::ZERO,
         arrival_position: before.pos,
-        deflection_direction: sideways,
+        deflection_direction: Some(sideways),
         state: InterceptorState::InFlight,
         transfer_arc: Vec::new(),
         departure_velocity: DVec2::ZERO,
+        arrival_velocity: DVec2::ZERO,
     });
     run_frames(&mut app, 30);
 
@@ -286,7 +288,7 @@ fn forecast_stays_ahead_of_the_clock() {
         let mut time = app.world_mut().resource_mut::<SimulationTime>();
         time.paused = false;
         // ~1.6 simulated days per physics tick: far past the 200-step first
-        // forecast (~1.4 days), slow enough for an unoptimised build to keep up.
+        // forecast (~7 weeks), slow enough for an unoptimised build to keep up.
         time.scale = 100.0;
     }
     run_frames(&mut app, 120);
@@ -371,5 +373,60 @@ fn deflector_with_a_missing_target_is_cancelled_on_arrival() {
         app.world().get_entity(deflector).is_err(),
         "should be despawned, is {:?}",
         app.world().get::<ContinuousDeflector>(deflector).map(|d| &d.state)
+    );
+}
+
+/// Regression: an interceptor's impulse was applied in `Update` once the
+/// clock had passed its arrival time: at 100 days/s, up to a frame (~1.6
+/// days) of the asteroid's path was integrated without it. Physics now ends
+/// its tick exactly at the arrival and waits for the impulse.
+#[test]
+fn interceptor_impulse_lands_at_arrival_time() {
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    let target = asteroid_entity(&mut app);
+    let now = app.world().resource::<SimulationTime>().current;
+    let arrival = now + 3.3 * 86_400.0;
+    let before = asteroid_state(&mut app);
+    app.world_mut().spawn(Interceptor {
+        id: 0,
+        target,
+        payload: DeflectionPayload::Kinetic { mass_kg: 1e3, beta: 1.0 },
+        launch_time: now - 86_400.0,
+        arrival_time: arrival,
+        launch_position: DVec2::ZERO,
+        arrival_position: before.pos,
+        deflection_direction: None,
+        state: InterceptorState::InFlight,
+        transfer_arc: Vec::new(),
+        departure_velocity: DVec2::ZERO,
+        arrival_velocity: DVec2::ZERO,
+    });
+    {
+        let mut time = app.world_mut().resource_mut::<SimulationTime>();
+        time.paused = false;
+        time.scale = 100.0;
+    }
+
+    let mut clock = Vec::new();
+    for _ in 0..20 {
+        run_frames(&mut app, 1);
+        clock.push(app.world().resource::<SimulationTime>().current);
+        let world = app.world_mut();
+        if world.query::<&Interceptor>().iter(world).next().is_none() {
+            break;
+        }
+    }
+    let world = app.world_mut();
+    assert_eq!(
+        world.query::<&Interceptor>().iter(world).count(),
+        0,
+        "the interceptor should have arrived"
+    );
+    assert!(
+        clock.contains(&arrival),
+        "a frame should end exactly at arrival ({:.3} d after start); frames ended at {:?} d",
+        (arrival - now) / 86_400.0,
+        clock.iter().map(|t| (t - now) / 86_400.0).collect::<Vec<_>>()
     );
 }

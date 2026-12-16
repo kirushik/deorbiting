@@ -27,6 +27,7 @@ use crate::continuous::{
     ContinuousDeflector, compute_continuous_thrust, update_deflector_progress,
 };
 use crate::ephemeris::Ephemeris;
+use crate::interceptor::{Interceptor, InterceptorState};
 use crate::render::SelectedBody;
 use crate::types::{BodyState, SECONDS_PER_DAY, SimulationTime};
 
@@ -100,6 +101,7 @@ fn physics_step(
     mut collision_state: ResMut<CollisionState>,
     mut collision_events: MessageWriter<CollisionEvent>,
     mut selected: ResMut<SelectedBody>,
+    interceptors: Query<&Interceptor>,
 ) {
     // Skip if simulation is paused
     if sim_time.paused {
@@ -110,16 +112,33 @@ fn physics_step(
     // FixedUpdate delta * time_scale * SECONDS_PER_DAY (since scale is sim-days per real-second)
     let target_dt = time.delta_secs_f64() * sim_time.scale * SECONDS_PER_DAY;
 
+    // End the tick exactly at the next interceptor arrival, and wait there
+    // until `update_interceptors` has applied its impulse. Otherwise, at high
+    // time scales, the impulse landed up to a whole frame (days) late.
+    let next_arrival = interceptors
+        .iter()
+        .filter(|i| i.state == InterceptorState::InFlight)
+        .map(|i| i.arrival_time)
+        .fold(f64::INFINITY, f64::min);
+    let ends_at_arrival = next_arrival - sim_time.current <= target_dt;
+    let target_dt = target_dt.min(next_arrival - sim_time.current);
+
     // Skip if no time to advance
     if target_dt <= 0.0 {
         return;
     }
 
+    // Every asteroid integrates over the same interval, from this tick's
+    // start. (A collision moves the clock back to the impact time; reading
+    // sim_time.current per asteroid then started the next ones from there,
+    // putting them out of step with the planets.)
+    let start_time = sim_time.current;
+
     // Track entities that collided (for deferred integrator state removal)
     let mut collided_entities = Vec::new();
 
-    // Track whether any collision occurred (for time advancement)
-    let mut had_collision = false;
+    // Earliest impact this tick: the clock stops there.
+    let mut first_impact: Option<f64> = None;
 
     for (entity, name, mut body_state) in asteroids.iter_mut() {
         // Skip entities that are colliding (awaiting despawn)
@@ -130,14 +149,12 @@ fn physics_step(
         // Get or create integrator state for this asteroid
         let ias15 = integrator_states.states.entry(entity).or_insert_with(|| {
             // Compute initial acceleration at current position
-            let initial_acc = compute_acceleration(body_state.pos, sim_time.current, &ephemeris);
+            let initial_acc = compute_acceleration(body_state.pos, start_time, &ephemeris);
             IAS15State::from_body_state(&body_state, initial_acc, &config)
         });
 
-        // Track simulation time for this integration batch
         // Use elapsed time from zero to avoid float accumulation errors
         // sim_t = start_time + elapsed (single addition to large value)
-        let start_time = sim_time.current;
         let mut elapsed = 0.0;
         let mut collided = false;
 
@@ -248,9 +265,9 @@ fn physics_step(
             // This ensures asteroid position and celestial body positions are synchronized
             let sim_t_after_step = start_time + elapsed;
             if let Some(body_hit) = ephemeris.check_collision(ias15.pos, sim_t_after_step) {
-                // Update sim_time.current to the collision time BEFORE handling
-                // This ensures the displayed time matches the collision time
-                sim_time.current = sim_t_after_step;
+                let body_vel = ephemeris
+                    .get_velocity_by_id(body_hit, sim_t_after_step)
+                    .unwrap_or(DVec2::ZERO);
 
                 // Delegate collision handling to the collision module
                 handle_collision_response(
@@ -263,15 +280,15 @@ fn physics_step(
                     &name.0,
                     body_hit,
                     ias15.pos,
-                    ias15.vel,
+                    ias15.vel - body_vel,
                     sim_t_after_step,
                 );
 
                 // Track for deferred integrator state removal
                 collided_entities.push(entity);
 
-                // Mark collision occurred (sim_time was already updated above)
-                had_collision = true;
+                first_impact =
+                    Some(first_impact.map_or(sim_t_after_step, |t| t.min(sim_t_after_step)));
                 collided = true;
                 break;
             }
@@ -295,11 +312,16 @@ fn physics_step(
         integrator_states.remove(entity);
     }
 
-    // Advance simulation time by target_dt (step cap ensures no overshoot)
-    // Skip if collision already set sim_time to collision point
-    if !sim_time.paused && !had_collision {
-        sim_time.current += target_dt;
-    }
+    // Advance the clock by target_dt (the step cap ensures no overshoot), or
+    // only to the impact, so the displayed time matches it. The other
+    // asteroids ran to the end of the tick; it is at most one tick.
+    // (Exactly at an arrival time, which start + (arrival - start) may miss.)
+    let tick_end = if ends_at_arrival {
+        next_arrival
+    } else {
+        start_time + target_dt
+    };
+    sim_time.current = first_impact.unwrap_or(tick_end);
 }
 
 /// System to clean up integrator states when asteroids are despawned.

@@ -223,7 +223,10 @@ fn handle_launch_event(
         // For instant deployment (flight_time = 0), skip Lambert calculation
         let (transfer_arc, departure_velocity) = if flight_time > 0.0 {
             // Try to solve Lambert's problem for transfer orbit
-            match solve_lambert_auto(earth_pos, arrival_position, flight_time, GM_SUN) {
+            let earth_vel = ephemeris
+                .get_velocity_by_id(CelestialBodyId::Earth, sim_time.current)
+                .unwrap_or(DVec2::ZERO);
+            match solve_lambert_auto(earth_pos, arrival_position, flight_time, GM_SUN, earth_vel) {
                 Some(solution) => {
                     // Generate arc points for visualization
                     let arc = generate_transfer_arc(

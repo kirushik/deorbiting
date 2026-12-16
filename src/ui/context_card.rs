@@ -283,7 +283,6 @@ pub fn context_card_system(
                 apply_deflection(
                     entity,
                     method,
-                    &body_state,
                     flight_time_seconds,
                     &mut launch_events,
                     &mut continuous_launch_events,

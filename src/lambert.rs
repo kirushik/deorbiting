@@ -107,15 +107,18 @@ pub fn solve_lambert(
 
     // A coefficient (chord parameter)
     let a_coeff = (r1_mag * r2_mag * (1.0 + cos_dnu)).sqrt();
-    if sin_dnu < 0.0 {
-        // Long way transfer
-    }
     let a_coeff = if sin_dnu >= 0.0 { a_coeff } else { -a_coeff };
 
-    // Initial guess for psi using parabolic time of flight
+    // Parabolic time of flight (Euler's equation) separates hyperbolic from
+    // elliptic transfers: t_p = (√2/3)·√(s³/μ)·(1 ∓ ((s−c)/s)^{3/2}), minus
+    // for the short way, plus for the long way. (Was 2/3, √2 too large:
+    // fast hyperbolic transfers were searched as elliptic and failed.)
     let chord = (r2 - r1).length();
     let s = (r1_mag + r2_mag + chord) / 2.0; // Semi-perimeter
-    let t_parabolic = (2.0 / 3.0) * (s.powi(3) / mu).sqrt() * (1.0 - ((s - chord) / s).powf(1.5));
+    let long_way_sign = if sin_dnu >= 0.0 { -1.0 } else { 1.0 };
+    let t_parabolic = (2.0_f64.sqrt() / 3.0)
+        * (s.powi(3) / mu).sqrt()
+        * (1.0 + long_way_sign * ((s - chord) / s).powf(1.5));
 
     // Use bisection to find psi
     let mut psi_low: f64;
@@ -204,14 +207,23 @@ pub fn solve_lambert(
 
 /// Solve Lambert's problem with automatic direction selection.
 ///
-/// Tries both prograde and retrograde, returns the one with lower departure velocity.
-pub fn solve_lambert_auto(r1: DVec2, r2: DVec2, tof: f64, mu: f64) -> Option<LambertSolution> {
+/// Tries both prograde and retrograde, returns the one needing less launch
+/// Δv: the smaller departure velocity relative to `v_launch_body`, the
+/// velocity of the body launched from (Earth). The heliocentric speed alone
+/// would favour retrograde transfers that cost ~60 km/s more to launch.
+pub fn solve_lambert_auto(
+    r1: DVec2,
+    r2: DVec2,
+    tof: f64,
+    mu: f64,
+    v_launch_body: DVec2,
+) -> Option<LambertSolution> {
     let prograde = solve_lambert(r1, r2, tof, mu, true);
     let retrograde = solve_lambert(r1, r2, tof, mu, false);
 
     match (prograde, retrograde) {
         (Some(p), Some(r)) => {
-            if p.v1.length() <= r.v1.length() {
+            if (p.v1 - v_launch_body).length() <= (r.v1 - v_launch_body).length() {
                 Some(p)
             } else {
                 Some(r)
@@ -326,7 +338,31 @@ mod tests {
         let r2 = DVec2::new(0.0, AU);
         let tof = 91.0 * 86400.0;
 
-        let solution = solve_lambert_auto(r1, r2, tof, GM_SUN);
-        assert!(solution.is_some(), "Auto direction should find solution");
+        let v_earth = DVec2::new(0.0, (GM_SUN / AU).sqrt());
+        let solution = solve_lambert_auto(r1, r2, tof, GM_SUN, v_earth)
+            .expect("Auto direction should find solution");
+        // Launching along Earth's motion is far cheaper than against it.
+        assert!((solution.v1 - v_earth).length() < 20_000.0);
+    }
+
+    #[test]
+    fn test_transfers_near_parabolic_time_converge() {
+        // The parabolic time separates hyperbolic (faster) from elliptic
+        // (slower) transfers. It was √2 too large, so elliptic transfers
+        // between t_p and √2·t_p were searched as hyperbolic and failed.
+        let r1 = DVec2::new(AU, 0.0);
+        let r2 = DVec2::new(0.0, AU);
+        let chord = (r2 - r1).length();
+        let s = (2.0 * AU + chord) / 2.0;
+        let t_p = (2.0_f64.sqrt() / 3.0)
+            * (s.powi(3) / GM_SUN).sqrt()
+            * (1.0 - ((s - chord) / s).powf(1.5));
+        for (factor, bound) in [(0.8, false), (1.1, true), (1.3, true)] {
+            let tof = factor * t_p;
+            let solution = solve_lambert(r1, r2, tof, GM_SUN, true)
+                .unwrap_or_else(|| panic!("{factor}·t_p should converge"));
+            let energy = 0.5 * solution.v1.length_squared() - GM_SUN / AU;
+            assert_eq!(energy < 0.0, bound, "{factor}·t_p: energy {energy}");
+        }
     }
 }

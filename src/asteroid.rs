@@ -12,7 +12,7 @@ use crate::camera::RENDER_SCALE;
 use crate::ephemeris::{CelestialBodyId, Ephemeris};
 use crate::prediction::TrajectoryPath;
 use crate::render::z_layers;
-use crate::types::{AU_TO_METERS, BodyState, G};
+use crate::types::{AU_TO_METERS, BodyState};
 
 /// Event to trigger a full simulation reset.
 ///
@@ -299,8 +299,7 @@ pub fn calculate_velocity_for_earth_intercept(
         .unwrap_or(DVec2::new(AU_TO_METERS, 0.0));
     let earth_r = earth_pos.length();
 
-    // GM_sun from standard gravitational parameter
-    let gm_sun = G * 1.989e30;
+    let gm_sun = crate::types::GM_SUN;
 
     // Calculate circular velocity at this radius
     let v_circular = (gm_sun / asteroid_r).sqrt();
