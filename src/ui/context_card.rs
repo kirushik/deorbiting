@@ -293,6 +293,23 @@ pub fn context_card_system(
     }
 }
 
+/// Outcome area's minimum height: two outcome lines and the closest approach.
+const OUTCOME_MIN_HEIGHT: f32 = 58.0;
+
+/// Lay out `add_contents`, then pad it to the tallest it has been (at least
+/// `min`): content that grows and shrinks doesn't move what follows.
+fn stable_height(ui: &mut egui::Ui, id: &str, min: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let top = ui.cursor().top();
+    add_contents(ui);
+    let used = ui.cursor().top() - top;
+    let key = egui::Id::new(id);
+    let height = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(min).max(used);
+    ui.data_mut(|d| d.insert_temp(key, height));
+    if used < height {
+        ui.add_space(height - used);
+    }
+}
+
 /// A deflection mission aimed at the selected asteroid, for the card.
 struct MissionLine {
     icon: &'static str,
@@ -525,20 +542,32 @@ fn render_asteroid_card(
             ui.label(egui::RichText::new(name).strong().size(16.0));
         });
         ui.add_space(2.0);
-        render_outcome(ui, outcome, now);
-        if !matches!(outcome, Some(TrajectoryOutcome::Collision { .. }))
-            && let Some(c) = closest
-        {
-            ui.label(
-                egui::RichText::new(format!(
-                    "Closest to Earth: {} in {}",
-                    super::trajectory_markers::format_miss_distance(c.distance),
-                    format_duration((c.time - now).max(0.0))
-                ))
-                .size(13.0)
-                .color(colors::SECONDARY),
-            );
-        }
+        // The outcome changes as the forecast updates (one line or two, with
+        // or without the closest approach): keep its height steady so the
+        // buttons below don't move under the pointer.
+        stable_height(ui, "asteroid_card_outcome", OUTCOME_MIN_HEIGHT, |ui| {
+            render_outcome(ui, outcome, now);
+            if let Some(TrajectoryOutcome::Collision { impact_time, .. }) = outcome {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Impact on {}",
+                        super::dock::format_date_short(*impact_time)
+                    ))
+                    .size(13.0)
+                    .color(colors::SECONDARY),
+                );
+            } else if let Some(c) = closest {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Closest to Earth: {} in {}",
+                        super::trajectory_markers::format_miss_distance(c.distance),
+                        format_duration((c.time - now).max(0.0))
+                    ))
+                    .size(13.0)
+                    .color(colors::SECONDARY),
+                );
+            }
+        });
 
         ui.separator();
 
@@ -583,37 +612,6 @@ fn render_asteroid_card(
             .color(colors::SECONDARY),
         );
 
-        // Missions on their way or at work
-        if !missions.is_empty() {
-            ui.add_space(4.0);
-            ui.separator();
-            ui.label(
-                egui::RichText::new("MISSIONS")
-                    .strong()
-                    .size(12.0)
-                    .color(colors::SECONDARY),
-            );
-            for mission in missions {
-                ui.horizontal(|ui| {
-                    ui.label(icons::icon_colored(mission.icon, 14.0, mission.color));
-                    ui.label(egui::RichText::new(mission.name).size(13.0));
-                    ui.label(
-                        egui::RichText::new(&mission.status)
-                            .size(13.0)
-                            .color(mission.color),
-                    );
-                });
-                if let Some(fuel) = mission.fuel {
-                    ui.add(
-                        egui::ProgressBar::new(fuel)
-                            .desired_width(CARD_WIDTH)
-                            .desired_height(4.0),
-                    )
-                    .on_hover_text(format!("Fuel {:.0}%", fuel * 100.0));
-                }
-            }
-        }
-
         // Deflection: labelled buttons, instant left, continuous right
         ui.add_space(4.0);
         ui.separator();
@@ -653,6 +651,38 @@ fn render_asteroid_card(
                 .size(12.0)
                 .color(colors::HINT),
         );
+
+        // Missions on their way or at work: below the buttons, so a new
+        // one doesn't push them down
+        if !missions.is_empty() {
+            ui.add_space(4.0);
+            ui.separator();
+            ui.label(
+                egui::RichText::new("MISSIONS")
+                    .strong()
+                    .size(12.0)
+                    .color(colors::SECONDARY),
+            );
+            for mission in missions {
+                ui.horizontal(|ui| {
+                    ui.label(icons::icon_colored(mission.icon, 14.0, mission.color));
+                    ui.label(egui::RichText::new(mission.name).size(13.0));
+                    ui.label(
+                        egui::RichText::new(&mission.status)
+                            .size(13.0)
+                            .color(mission.color),
+                    );
+                });
+                if let Some(fuel) = mission.fuel {
+                    ui.add(
+                        egui::ProgressBar::new(fuel)
+                            .desired_width(CARD_WIDTH)
+                            .desired_height(4.0),
+                    )
+                    .on_hover_text(format!("Fuel {:.0}%", fuel * 100.0));
+                }
+            }
+        }
 
         ui.add_space(6.0);
         if ui
