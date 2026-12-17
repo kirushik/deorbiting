@@ -126,3 +126,33 @@ fn forecast_finds_the_preset_impact_and_its_relative_speed() {
         relative_speed / 1e3
     );
 }
+
+/// A Sun-grazer whose perihelion is inside the Sun's collision sphere is a
+/// solar impact. `proximity_dt_cap` leaves the Sun out because the adaptive
+/// step already keeps each step a small fraction of the distance to it (the
+/// Sun dominates the acceleration whose change the step size limits).
+#[test]
+fn forecast_does_not_step_over_the_sun() {
+    let eph = Ephemeris::default();
+    for rp in [0.5e9, 0.9e9, 1.2e9] {
+        let ra = AU_TO_METERS;
+        let v_aphelion = (2.0 * GM_SUN * rp / (ra * (ra + rp))).sqrt();
+        let (_, end) = forecast_path(
+            DVec2::new(ra, 0.0),
+            DVec2::new(0.0, v_aphelion),
+            0.0,
+            YEAR,
+            &eph,
+        );
+        assert!(
+            matches!(
+                end,
+                ForecastEnd::Collision {
+                    body: CelestialBodyId::Sun,
+                    ..
+                } | ForecastEnd::EscapeOrCrash
+            ),
+            "perihelion {rp:.1e} m: expected a solar impact, got {end:?}"
+        );
+    }
+}
