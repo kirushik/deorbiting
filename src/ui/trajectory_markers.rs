@@ -102,8 +102,8 @@ pub fn format_miss_distance(distance: f64) -> String {
 /// Cached closest approach of the selected asteroid's trajectory to Earth.
 #[derive(Resource, Default)]
 pub struct SelectedClosestApproach {
-    /// Trajectory the value was computed for: entity, point count, last time.
-    key: Option<(Entity, usize, u64)>,
+    /// Trajectory the value was computed for: entity and a hash of its points.
+    key: Option<(Entity, u64)>,
     /// The closest approach to Earth, if computed.
     pub value: Option<ClosestApproach>,
 }
@@ -125,11 +125,17 @@ pub fn update_selected_closest_approach(
         cache.value = None;
         return;
     };
-    let key = (
-        entity,
-        trajectory.points.len(),
-        trajectory.points.last().map_or(0, |p| p.time.to_bits()),
-    );
+    // Hash every point: a recomputed forecast can keep the same length and
+    // end time (an edit while paused), and hashing is far cheaper than the
+    // ephemeris lookups below.
+    let mut hasher = std::hash::DefaultHasher::new();
+    for p in &trajectory.points {
+        std::hash::Hash::hash(
+            &(p.time.to_bits(), p.pos.x.to_bits(), p.pos.y.to_bits()),
+            &mut hasher,
+        );
+    }
+    let key = (entity, std::hash::Hasher::finish(&hasher));
     if cache.key == Some(key) {
         return;
     }
