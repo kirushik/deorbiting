@@ -454,3 +454,75 @@ fn deflection_hotkey_launches_at_the_only_asteroid() {
     let launched: Vec<Entity> = world.query::<&Interceptor>().iter(world).map(|i| i.target).collect();
     assert_eq!(launched, vec![target], "one interceptor, at the asteroid");
 }
+
+/// Regression: when one asteroid hit something, the clock went back to the
+/// impact, but the others had already been integrated to the end of the
+/// tick, and stayed that far ahead of the planets and the clock.
+#[test]
+fn other_asteroids_stop_at_the_first_impact() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    let plunger = asteroid_entity(&mut app);
+    {
+        // Falls into the Sun in ~11 days (see the plunge test above).
+        let mut e = app.world_mut().entity_mut(plunger);
+        let mut s = e.get_mut::<BodyState>().unwrap();
+        s.pos = DVec2::new(0.3 * AU_TO_METERS, 0.0);
+        s.vel = DVec2::new(0.0, 1_000.0);
+    }
+    // A bystander on a circular orbit in the asteroid belt.
+    let r = 2.5 * AU_TO_METERS;
+    let v = (deorbiting::types::GM_SUN / r).sqrt();
+    let bystander = app
+        .world_mut()
+        .run_system_once(
+            move |mut commands: Commands,
+                  mut meshes: ResMut<Assets<Mesh>>,
+                  mut materials: ResMut<Assets<StandardMaterial>>| {
+                deorbiting::asteroid::spawn_asteroid(
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    "Bystander".into(),
+                    DVec2::new(r, 0.0),
+                    DVec2::new(0.0, v),
+                    1e10,
+                    Color::WHITE,
+                )
+            },
+        )
+        .unwrap();
+    let t0 = app.world().resource::<SimulationTime>().current;
+    {
+        let mut time = app.world_mut().resource_mut::<SimulationTime>();
+        time.paused = false;
+        // Several weeks per physics tick: the impact falls inside the first.
+        time.scale = 2_000.0;
+    }
+    for _ in 0..10 {
+        run_frames(&mut app, 1);
+        if app.world().get_entity(plunger).is_err() {
+            break;
+        }
+    }
+    assert!(app.world().get_entity(plunger).is_err(), "the plunger should hit the Sun");
+
+    let clock = app.world().resource::<SimulationTime>().current;
+    assert!(
+        clock - t0 < 30.0 * 86_400.0,
+        "the clock should stop at the impact, not {:.0} days later",
+        (clock - t0) / 86_400.0
+    );
+    // Where a circular orbit puts it by the clock; planets perturb it by
+    // well under 1e8 m over a few weeks, while a lag of even a day is 2e9 m.
+    let angle = v / r * (clock - t0);
+    let expected = DVec2::new(angle.cos(), angle.sin()) * r;
+    let pos = app.world().get::<BodyState>(bystander).unwrap().pos;
+    assert!(
+        (pos - expected).length() < 1e8,
+        "the bystander is {:.2e} m from where the clock puts it",
+        (pos - expected).length()
+    );
+}
