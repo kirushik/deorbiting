@@ -11,6 +11,7 @@ mod dock;
 pub mod icons;
 mod radial_menu;
 mod scenario_drawer;
+pub mod trajectory_markers;
 pub mod velocity_handle;
 
 // Keep asteroid_placement for click-to-spawn functionality
@@ -32,6 +33,52 @@ pub(crate) fn viewport_ui(ctx: &egui::Context, id: &'static str) -> egui::Ui {
             .layer_id(egui::LayerId::background())
             .max_rect(ctx.viewport_rect()),
     )
+}
+
+/// egui memory key for the screen rects that panels drawn through
+/// [`viewport_ui`] cover.
+fn blocker_key() -> egui::Id {
+    egui::Id::new("deorbiting_pointer_blockers")
+}
+
+/// Record that the panel `id` covers `rect` this pass.
+///
+/// Panels shown through [`viewport_ui`] live on egui's background layer, which
+/// egui does not count as "over egui": without this, clicks and scrolls on the
+/// empty parts of the dock and banners would reach the world below them.
+pub(crate) fn block_pointer(ctx: &egui::Context, id: &'static str, rect: egui::Rect) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::HashMap<&'static str, (egui::Rect, u64)>>(
+            blocker_key(),
+        )
+        .insert(id, (rect, pass));
+    });
+}
+
+/// True if the pointer is over any egui UI, panels included, or egui is using it.
+///
+/// World input (selection, drags, pan, zoom) must use this rather than
+/// `egui_wants_pointer_input`. Panel rects from the previous pass count too,
+/// because world input systems may run before the panels are drawn.
+pub fn pointer_over_ui(ctx: &egui::Context) -> bool {
+    ctx.egui_wants_pointer_input() || pointer_over_panel(ctx)
+}
+
+/// True if the pointer is over one of the panels registered with
+/// [`block_pointer`] (dock, card, banners), whether or not egui is using it.
+pub fn pointer_over_panel(ctx: &egui::Context) -> bool {
+    let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else {
+        return false;
+    };
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| {
+        d.get_temp::<std::collections::HashMap<&'static str, (egui::Rect, u64)>>(blocker_key())
+            .is_some_and(|m| {
+                m.values()
+                    .any(|(rect, p)| *p + 1 >= pass && rect.contains(pos))
+            })
+    })
 }
 
 pub use banners::BannerState;
@@ -59,6 +106,7 @@ impl Plugin for UiPlugin {
             .init_resource::<ActiveNotification>()
             .init_resource::<icons::FontsInitialized>()
             .init_resource::<box_selection::BoxSelectionState>()
+            .init_resource::<trajectory_markers::SelectedClosestApproach>()
             // Keyboard shortcuts don't need egui context - can stay in Update
             .add_systems(
                 Update,
@@ -72,12 +120,19 @@ impl Plugin for UiPlugin {
             .add_systems(
                 EguiPrimaryContextPass,
                 (
+                    // Impact / closest-approach markers on predicted paths
+                    (
+                        trajectory_markers::update_selected_closest_approach,
+                        trajectory_markers::draw_trajectory_markers,
+                    )
+                        .chain(),
                     // Dock (bottom bar with all controls)
                     dock::dock_system,
                     // Scenario drawer (slides up from dock)
                     scenario_drawer::scenario_drawer_system,
                     // Context card (floating info near selection)
                     context_card::context_card_system,
+                    context_card::deflection_hotkeys,
                     // Radial deflection menu
                     radial_menu::radial_menu_system,
                     // Outcome banners
@@ -99,6 +154,8 @@ impl Plugin for UiPlugin {
                     box_selection::render_box_selection,
                 )
                     .after(icons::setup_fonts)
+                    .after(crate::types::InputSystemSet::PositionDrag)
+                    .after(crate::camera::CameraInputSet)
                     .run_if(|init: Res<icons::FontsInitialized>| init.0 >= 2),
             );
     }
@@ -137,6 +194,10 @@ pub enum DisplayUnits {
 pub struct AsteroidPlacementMode {
     /// Whether placement mode is active.
     pub active: bool,
+    /// An asteroid is being dragged out of the dock's "Asteroid" button.
+    pub dragging: bool,
+    /// It was dropped on the map: place it under the cursor.
+    pub drop_requested: bool,
 }
 
 /// Resource tracking the currently displayed collision notification.

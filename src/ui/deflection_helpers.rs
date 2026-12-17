@@ -9,7 +9,6 @@ use bevy_egui::egui;
 
 use crate::continuous::{ContinuousPayload, LaunchContinuousDeflectorEvent};
 use crate::interceptor::{DeflectionPayload, LaunchInterceptorEvent};
-use crate::types::BodyState;
 
 use super::icons;
 
@@ -73,6 +72,45 @@ impl DeflectionMethod {
         }
     }
 
+    /// Keyboard shortcut and its label. The keys mirror the card's grid:
+    /// instant methods on I / K / , (left column), continuous on O / L / .
+    /// (right column), top to bottom, under the right hand while the left
+    /// pans with WASD.
+    pub fn hotkey(&self) -> (KeyCode, &'static str) {
+        match self {
+            DeflectionMethod::Kinetic => (KeyCode::KeyI, "I"),
+            DeflectionMethod::Nuclear => (KeyCode::KeyK, "K"),
+            DeflectionMethod::NuclearSplit => (KeyCode::Comma, ","),
+            DeflectionMethod::IonBeam => (KeyCode::KeyO, "O"),
+            DeflectionMethod::LaserAblation => (KeyCode::KeyL, "L"),
+            DeflectionMethod::SolarSail => (KeyCode::Period, "."),
+        }
+    }
+
+    /// One-line explanation shown on hover.
+    pub fn description(&self) -> &'static str {
+        match self {
+            DeflectionMethod::Kinetic => {
+                "Ram a spacecraft into it (like DART): one instant push on arrival."
+            }
+            DeflectionMethod::Nuclear => {
+                "Stand-off nuclear blast beside it: a large instant push on arrival."
+            }
+            DeflectionMethod::NuclearSplit => {
+                "Nuclear blast that breaks it into two diverging fragments."
+            }
+            DeflectionMethod::IonBeam => {
+                "A spacecraft hovers alongside and pushes it with its ion exhaust, for months."
+            }
+            DeflectionMethod::LaserAblation => {
+                "Laser vaporises its surface; the vapour plume pushes it, steadily."
+            }
+            DeflectionMethod::SolarSail => {
+                "A large sail attached to it: sunlight pushes it away from the Sun, gently."
+            }
+        }
+    }
+
     /// Check if this is a continuous deflection method.
     pub fn is_continuous(&self) -> bool {
         matches!(
@@ -113,20 +151,19 @@ pub fn calculate_flight_time_from_earth(asteroid_pos: DVec2, earth_pos: DVec2) -
 pub fn apply_deflection(
     target: Entity,
     method: DeflectionMethod,
-    asteroid_state: &BodyState,
     flight_time_seconds: f64,
     launch_events: &mut MessageWriter<LaunchInterceptorEvent>,
     continuous_launch_events: &mut MessageWriter<LaunchContinuousDeflectorEvent>,
 ) {
-    // Default direction: retrograde (opposite to velocity)
-    let direction = -asteroid_state.vel.normalize_or_zero();
+    // Retrograde, evaluated at arrival (see `LaunchInterceptorEvent::direction`).
+    let direction = None;
 
     match method {
         DeflectionMethod::Kinetic => {
             launch_events.write(LaunchInterceptorEvent {
                 target,
                 payload: DeflectionPayload::dart(),
-                direction: Some(direction),
+                direction,
                 flight_time: Some(flight_time_seconds),
             });
         }
@@ -134,7 +171,7 @@ pub fn apply_deflection(
             launch_events.write(LaunchInterceptorEvent {
                 target,
                 payload: DeflectionPayload::nuclear_default(),
-                direction: Some(direction),
+                direction,
                 flight_time: Some(flight_time_seconds),
             });
         }
@@ -142,7 +179,7 @@ pub fn apply_deflection(
             launch_events.write(LaunchInterceptorEvent {
                 target,
                 payload: DeflectionPayload::nuclear_split_default(),
-                direction: Some(direction),
+                direction,
                 flight_time: Some(flight_time_seconds),
             });
         }

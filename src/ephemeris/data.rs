@@ -121,8 +121,11 @@ impl CelestialBodyData {
     }
 }
 
-/// Sun's mass in kg (used for Hill sphere calculations).
-const SUN_MASS: f64 = 1.989e30;
+/// Sun's mass in kg, derived from the measured GM_SUN so that the gravity
+/// model (G × mass) agrees with everything that uses GM_SUN directly
+/// (Lambert transfers, orbital elements, scenario set-up). A rounded
+/// 1.989e30 made the Sun's pull 3e-4 too strong: ~600,000 km of drift a year.
+use crate::types::SUN_MASS;
 
 /// Compute Hill sphere radius: a × (m_body / (3 × m_parent))^(1/3)
 /// Returns the sphere of gravitational influence in meters.

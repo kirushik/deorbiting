@@ -119,7 +119,6 @@ pub fn radial_menu_system(
                     apply_deflection(
                         target,
                         *method,
-                        asteroid_state,
                         flight_time_seconds,
                         &mut launch_events,
                         &mut continuous_launch_events,

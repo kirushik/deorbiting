@@ -24,7 +24,9 @@ pub struct IAS15Config {
     pub min_dt: f64,
     /// Maximum allowed timestep in seconds. Default: 86400 (1 day).
     pub max_dt: f64,
-    /// Error tolerance for adaptive stepping. Default: 1e-9.
+    /// Error tolerance for adaptive stepping (relative position error per
+    /// step). Default: 1e-11, ~5,400 steps a year at 1 AU and ~5,000 km of
+    /// drift over 15 years (1e-9 gave ~110,000 km).
     pub epsilon: f64,
     /// Safety factor for timestep changes. Default: 0.25.
     pub safety_factor: f64,
@@ -36,7 +38,7 @@ impl Default for IAS15Config {
             initial_dt: 3600.0, // 1 hour
             min_dt: 60.0,       // 1 minute
             max_dt: 86400.0,    // 1 day
-            epsilon: 1e-9,
+            epsilon: 1e-11,
             safety_factor: 0.25,
         }
     }
@@ -180,7 +182,9 @@ pub struct PredictionConfig {
     pub min_dt: f64,
     /// Maximum allowed timestep in seconds.
     pub max_dt: f64,
-    /// Error tolerance (looser than live physics).
+    /// Target relative change of the acceleration per step (see
+    /// [`compute_adaptive_dt`]): roughly the angle, in radians, the orbit
+    /// turns through in one step.
     pub epsilon: f64,
 }
 
@@ -188,9 +192,12 @@ impl Default for PredictionConfig {
     fn default() -> Self {
         Self {
             initial_dt: 3600.0,    // 1 hour
-            min_dt: 600.0,         // 10 minutes (coarser than live physics)
-            max_dt: 86400.0 * 2.0, // 2 days (coarser than live physics)
-            epsilon: 1e-6,         // Looser tolerance for faster prediction
+            min_dt: 60.0,          // 1 minute, for close approaches
+            max_dt: 86400.0 * 4.0, // 4 days
+            // ~6000 steps per orbit: a 15-year forecast of an Earth-crossing
+            // orbit stays within ~5,000 km of a fine reference integration,
+            // for ~25 ms of CPU spread over a few frames.
+            epsilon: 1e-3,
         }
     }
 }
@@ -200,28 +207,24 @@ impl PredictionConfig {
     pub fn for_dragging() -> Self {
         Self {
             initial_dt: 7200.0,    // 2 hours
-            min_dt: 3600.0,        // 1 hour minimum
-            max_dt: 86400.0 * 4.0, // 4 days
-            epsilon: 1e-4,         // Very loose for fast feedback
+            min_dt: 300.0,         // 5 minutes
+            max_dt: 86400.0 * 8.0, // 8 days
+            epsilon: 1e-2,
         }
     }
 }
 
 /// Compute adaptive timestep based on acceleration change.
 ///
-/// This is the unified timestep logic used by both live physics and prediction.
-/// Uses the relative change in acceleration as an error proxy.
+/// The relative change of the acceleration over a step, `|Δa| / |a|`, is
+/// about `ω·dt`, the angle the orbit turns through in that step (and grows
+/// quickly near a planet, whose pull changes direction fast). It is linear in
+/// `dt`, so the next step is `dt · epsilon / error`, limited to halving or
+/// doubling per step.
 ///
-/// For Velocity Verlet with local truncation error O(dt³), we adjust dt by
-/// (epsilon/error)^(1/3) to maintain target error.
-///
-/// # Arguments
-/// * `acc_old` - Acceleration at start of step
-/// * `acc_new` - Acceleration at end of step
-/// * `current_dt` - Current timestep
-/// * `min_dt` - Minimum allowed timestep
-/// * `max_dt` - Maximum allowed timestep
-/// * `epsilon` - Error tolerance
+/// (This used to take the cube root of a ratio with epsilon = 1e-6. A
+/// heliocentric orbit turns ~1e-4 rad in 10 minutes, so the step pinned at
+/// `min_dt` and the forecast ran out of steps after ~4 of its 15 years.)
 ///
 /// # Returns
 /// The new timestep value.
@@ -233,27 +236,17 @@ pub fn compute_adaptive_dt(
     max_dt: f64,
     epsilon: f64,
 ) -> f64 {
-    // Estimate error from acceleration change
-    // This approximates the jerk-related error term in Velocity Verlet
     let acc_change = (acc_new - acc_old).length();
-
-    // Normalize by acceleration scale to get dimensionless error
-    let acc_scale = acc_old.length().max(acc_new.length()).max(1e-10);
+    let acc_scale = acc_old.length().max(acc_new.length()).max(1e-30);
     let relative_error = acc_change / acc_scale;
 
-    if relative_error < 1e-15 {
-        // Error essentially zero - increase timestep gradually
-        return (current_dt * 1.5).min(max_dt);
-    }
+    let ratio = if relative_error < 1e-15 {
+        2.0
+    } else {
+        (epsilon / relative_error).clamp(0.5, 2.0)
+    };
 
-    // For Verlet, local truncation error ~ dt³
-    // To achieve target error epsilon: dt_new = dt * (epsilon/error)^(1/3)
-    let ratio = (epsilon / relative_error).powf(1.0 / 3.0);
-
-    // Clamp ratio to prevent extreme changes
-    let ratio_clamped = ratio.clamp(0.5, 2.0);
-
-    (current_dt * ratio_clamped).clamp(min_dt, max_dt)
+    (current_dt * ratio).clamp(min_dt, max_dt)
 }
 
 // =============================================================================

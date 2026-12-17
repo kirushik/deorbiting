@@ -110,11 +110,26 @@ fn compute_acceleration(
             let magnitude = gm / r_squared;
             acc += delta.normalize() * magnitude;
         }
+        // Indirect term: the frame's origin, the Sun, is itself pulled by
+        // each planet, so subtract the Sun's acceleration.
+        acc -= body_pos * (gm / body_pos.length().powi(3));
     }
 
     acc
 }
 ```
+
+### Heliocentric frame: the indirect term
+Positions are heliocentric (the ephemeris tables are Sun-centred), and that
+frame is not inertial: the Sun accelerates toward every planet. An asteroid's
+acceleration in it is the direct pull of each body **minus the Sun's
+acceleration**, `GM_p · r_p / |r_p|³` per planet (the Sun's own term is zero at
+the origin). Jupiter's indirect term is as large as its direct pull at 1 AU;
+leaving it out drifts asteroids 0.1–3 million km over 1–5 years.
+
+The Sun's GM is `GM_SUN` (1.32712440018e20 m³/s², IAU), and `SUN_MASS` is
+derived from it, so the gravity model agrees with everything that uses
+`GM_SUN` directly (Lambert transfers, orbital elements, scenario set-up).
 
 ### Gravity Sources
 
@@ -135,7 +150,7 @@ This simplifies physics while keeping the simulation educationally accurate
 When the user adjusts the velocity handle, we must predict the future trajectory.
 
 ### Method
-Run Velocity Verlet on a **cloned state** to compute future positions without affecting the live simulation. Prediction uses coarser steps than live physics (10 minutes to 2 days; 1 hour to 4 days while dragging). It is computed once, up to `max_steps`, then extended each update from a cached end state, within a per-frame step budget, toward a horizon `max_time` ahead of the clock. A collision or escape ends it; at very high time scales the clock can outpace the extension. Drags, impacts and other edits to an asteroid discard its cache.
+Run Velocity Verlet on a **cloned state** to compute future positions without affecting the live simulation. Prediction takes its own adaptive steps (`PredictionConfig`): the step is set so the acceleration changes by about `epsilon` (1e-3, ~6000 steps per orbit) per step, between 1 minute and 4 days, and never jumps more than half the way to any planet's collision sphere. Over 15 years it stays within ~5,000 km of a fine reference integration, as does live physics (see `tests/forecast_accuracy.rs`). Each update runs it for a per-frame step budget (and at most `max_steps`), continuing from a cached end state toward a horizon `max_time` (15 years) ahead of the clock; until it gets there, updates run every frame and the outcome stays `InProgress`, since a collision could still be found further on. A collision or escape ends it, and the ended forecast is kept until the asteroid or its deflectors change. Drags, impacts and other edits to an asteroid discard its cache; only the asteroid being dragged is recomputed while dragging, with coarser steps (`epsilon` 1e-2). The impact speed is relative to the body hit.
 
 ### Critical Requirement
 Inside the prediction loop, you **cannot** use current planet positions. You must query `Ephemeris::get_position(body, t_future)` because planets move while the asteroid travels.

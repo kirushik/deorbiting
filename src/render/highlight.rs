@@ -7,9 +7,9 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::EguiContexts;
 
 use crate::asteroid::{Asteroid, AsteroidVisual};
-use crate::camera::MainCamera;
+use crate::camera::{CameraState, MainCamera};
 use crate::input::DragState;
-use crate::render::bodies::CelestialBody;
+use crate::render::bodies::{CelestialBody, EffectiveVisualRadius};
 use crate::render::z_layers;
 use bevy_egui::EguiPrimaryContextPass;
 
@@ -29,7 +29,9 @@ impl Plugin for HighlightPlugin {
                 EguiPrimaryContextPass,
                 (detect_hover, detect_selection, detect_right_click_menu)
                     .chain()
-                    .after(InputSystemSet::VelocityDrag),
+                    .in_set(HoverDetectionSet)
+                    .after(InputSystemSet::VelocityDrag)
+                    .before(InputSystemSet::PositionDrag),
             )
             // Drawing systems use gizmos, not egui - run in Update
             .add_systems(
@@ -41,6 +43,33 @@ impl Plugin for HighlightPlugin {
                 ),
             );
     }
+}
+
+/// Hover, click-selection and right-click detection on bodies.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HoverDetectionSet;
+
+/// Minimum radius (logical px) of a body's click target.
+pub const MIN_HIT_PX: f32 = 12.0;
+/// Extra click margin (px) around a body's drawn disc.
+const HIT_MARGIN_PX: f32 = 4.0;
+/// Gap (px) between a body's drawn disc and its highlight ring.
+const RING_GAP_PX: f32 = 6.0;
+
+/// Click radius (render units) for a body drawn with `visual_radius`.
+pub fn hit_radius(visual_radius: f32, camera: &CameraState) -> f32 {
+    (visual_radius + camera.px(HIT_MARGIN_PX)).max(camera.px(MIN_HIT_PX))
+}
+
+/// Highlight ring radius (render units) for a body drawn with `visual_radius`.
+pub fn ring_radius(visual_radius: f32, camera: &CameraState) -> f32 {
+    visual_radius + camera.px(RING_GAP_PX)
+}
+
+/// Drawn radius (render units) of an asteroid: its mesh radius times its
+/// screen-constant scale.
+pub fn asteroid_drawn_radius(visual: &AsteroidVisual, transform: &Transform) -> f32 {
+    visual.render_radius * transform.scale.x
 }
 
 /// Resource tracking the currently hovered body.
@@ -57,15 +86,28 @@ pub struct SelectedBody {
     pub body: Option<SelectableBody>,
 }
 
+/// Celestial-body query used for hit tests and highlights.
+type CelestialQuery<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static Transform, &'static EffectiveVisualRadius),
+    With<CelestialBody>,
+>;
+/// Asteroid query used for hit tests and highlights.
+type AsteroidQuery<'w, 's> =
+    Query<'w, 's, (Entity, &'static Transform, &'static AsteroidVisual), With<Asteroid>>;
+
 /// Find the body under the cursor, if any.
 ///
 /// Checks both celestial bodies and asteroids, returning the closest one.
+/// Hit radii follow the drawn size and never drop below [`MIN_HIT_PX`].
 fn find_body_at_cursor(
     window: &Window,
     camera: &Camera,
     camera_transform: &GlobalTransform,
-    celestial_bodies: &Query<(Entity, &Transform, &CelestialBody)>,
-    asteroids: &Query<(Entity, &Transform, &AsteroidVisual), With<Asteroid>>,
+    camera_state: &CameraState,
+    celestial_bodies: &CelestialQuery,
+    asteroids: &AsteroidQuery,
 ) -> Option<SelectableBody> {
     let cursor_pos = window.cursor_position()?;
 
@@ -74,34 +116,26 @@ fn find_body_at_cursor(
         .viewport_to_world_2d(camera_transform, cursor_pos)
         .ok()?;
 
-    // Find the closest body under the cursor (checking both types)
+    // Closest by distance to the hit edge, so a small body next to a big one
+    // stays clickable.
     let mut closest: Option<(SelectableBody, f32)> = None;
 
-    // Check celestial bodies
-    for (entity, transform, body) in celestial_bodies.iter() {
-        let body_pos = transform.translation.truncate();
-        let dist = (world_pos - body_pos).length();
-
-        // Calculate hit radius based on visual size
-        // Use a generous hit area for easier selection
-        let base_radius = (body.radius * crate::camera::RENDER_SCALE) as f32 * body.visual_scale;
-        let hit_radius = base_radius.max(2.0) * 2.0; // At least 2 units, doubled for easier picking
-
-        if dist < hit_radius && closest.is_none_or(|(_, d)| dist < d) {
-            closest = Some((SelectableBody::Celestial(entity), dist));
+    for (entity, transform, effective) in celestial_bodies.iter() {
+        let dist = (world_pos - transform.translation.truncate()).length();
+        let hit = hit_radius(effective.0, camera_state);
+        let score = dist / hit;
+        if dist < hit && closest.is_none_or(|(_, d)| score < d) {
+            closest = Some((SelectableBody::Celestial(entity), score));
         }
     }
 
-    // Check asteroids
     for (entity, transform, visual) in asteroids.iter() {
-        let asteroid_pos = transform.translation.truncate();
-        let dist = (world_pos - asteroid_pos).length();
-
-        // Use asteroid visual radius for hit detection
-        let hit_radius = visual.render_radius.max(2.0) * 2.0;
-
-        if dist < hit_radius && closest.is_none_or(|(_, d)| dist < d) {
-            closest = Some((SelectableBody::Asteroid(entity), dist));
+        let dist = (world_pos - transform.translation.truncate()).length();
+        let hit = hit_radius(asteroid_drawn_radius(visual, transform), camera_state);
+        // Asteroids win ties: they are what the user manipulates.
+        let score = dist / hit * 0.5;
+        if dist < hit && closest.is_none_or(|(_, d)| score < d) {
+            closest = Some((SelectableBody::Asteroid(entity), score));
         }
     }
 
@@ -112,8 +146,9 @@ fn find_body_at_cursor(
 fn detect_hover(
     window_query: Query<&Window, With<PrimaryWindow>>,
     camera_query: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
-    celestial_bodies: Query<(Entity, &Transform, &CelestialBody)>,
-    asteroids: Query<(Entity, &Transform, &AsteroidVisual), With<Asteroid>>,
+    camera_state: Res<CameraState>,
+    celestial_bodies: CelestialQuery,
+    asteroids: AsteroidQuery,
     mut hovered: ResMut<HoveredBody>,
     mut contexts: EguiContexts,
     drag_state: Res<DragState>,
@@ -126,7 +161,7 @@ fn detect_hover(
 
     // Don't detect hover if egui wants the pointer
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.egui_wants_pointer_input()
+        && crate::ui::pointer_over_ui(ctx)
     {
         hovered.body = None;
         return;
@@ -144,6 +179,7 @@ fn detect_hover(
         window,
         camera,
         camera_transform,
+        &camera_state,
         &celestial_bodies,
         &asteroids,
     );
@@ -154,8 +190,9 @@ fn detect_selection(
     mouse: Res<ButtonInput<MouseButton>>,
     window_query: Query<&Window, With<PrimaryWindow>>,
     camera_query: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
-    celestial_bodies: Query<(Entity, &Transform, &CelestialBody)>,
-    asteroids: Query<(Entity, &Transform, &AsteroidVisual), With<Asteroid>>,
+    camera_state: Res<CameraState>,
+    celestial_bodies: CelestialQuery,
+    asteroids: AsteroidQuery,
     mut selected: ResMut<SelectedBody>,
     mut contexts: EguiContexts,
     drag_state: Res<DragState>,
@@ -173,7 +210,7 @@ fn detect_selection(
 
     // Don't process click if egui wants the pointer (clicking on UI)
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.egui_wants_pointer_input()
+        && crate::ui::pointer_over_ui(ctx)
     {
         return;
     }
@@ -186,14 +223,18 @@ fn detect_selection(
         return;
     };
 
-    // Find body at cursor and select it (or deselect if clicking empty space)
-    selected.body = find_body_at_cursor(
+    // Select the body under the cursor. A click on empty space is handled by
+    // the camera pan gesture, which deselects only if the mouse didn't move.
+    if let Some(body) = find_body_at_cursor(
         window,
         camera,
         camera_transform,
+        &camera_state,
         &celestial_bodies,
         &asteroids,
-    );
+    ) {
+        selected.body = Some(body);
+    }
 }
 
 /// Detect right-clicks on asteroids to open the radial deflection menu.
@@ -201,8 +242,9 @@ fn detect_right_click_menu(
     mouse: Res<ButtonInput<MouseButton>>,
     window_query: Query<&Window, With<PrimaryWindow>>,
     camera_query: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
-    celestial_bodies: Query<(Entity, &Transform, &CelestialBody)>,
-    asteroids: Query<(Entity, &Transform, &AsteroidVisual), With<Asteroid>>,
+    camera_state: Res<CameraState>,
+    celestial_bodies: CelestialQuery,
+    asteroids: AsteroidQuery,
     mut radial_menu_state: ResMut<RadialMenuState>,
     mut contexts: EguiContexts,
 ) {
@@ -213,7 +255,7 @@ fn detect_right_click_menu(
 
     // Don't process if egui wants the pointer
     if let Ok(ctx) = contexts.ctx_mut()
-        && ctx.egui_wants_pointer_input()
+        && crate::ui::pointer_over_ui(ctx)
     {
         return;
     }
@@ -231,6 +273,7 @@ fn detect_right_click_menu(
         window,
         camera,
         camera_transform,
+        &camera_state,
         &celestial_bodies,
         &asteroids,
     );
@@ -246,49 +289,50 @@ fn detect_right_click_menu(
     }
 }
 
+/// Center and drawn radius of a selectable body, if it still exists.
+fn body_disc(
+    body: SelectableBody,
+    celestial_bodies: &CelestialQuery,
+    asteroids: &AsteroidQuery,
+) -> Option<(Vec2, f32)> {
+    match body {
+        SelectableBody::Celestial(entity) => celestial_bodies
+            .get(entity)
+            .ok()
+            .map(|(_, t, r)| (t.translation.truncate(), r.0)),
+        SelectableBody::Asteroid(entity) => asteroids
+            .get(entity)
+            .ok()
+            .map(|(_, t, v)| (t.translation.truncate(), asteroid_drawn_radius(v, t))),
+    }
+}
+
 /// Draw highlight ring around hovered body.
 fn draw_hover_highlight(
     mut gizmos: Gizmos,
     hovered: Res<HoveredBody>,
     selected: Res<SelectedBody>,
-    celestial_bodies: Query<(&Transform, &CelestialBody)>,
-    asteroids: Query<(&Transform, &AsteroidVisual), With<Asteroid>>,
+    camera_state: Res<CameraState>,
+    celestial_bodies: CelestialQuery,
+    asteroids: AsteroidQuery,
 ) {
     let Some(hovered_body) = hovered.body else {
         return;
     };
 
-    // Don't draw hover highlight if this body is already selected
-    // (selection highlight takes precedence)
+    // Selection highlight takes precedence
     if selected.body == Some(hovered_body) {
         return;
     }
 
-    // Cyan color for hover
-    let color = Color::srgba(0.0, 1.0, 1.0, 0.8);
-
-    match hovered_body {
-        SelectableBody::Celestial(entity) => {
-            if let Ok((transform, body)) = celestial_bodies.get(entity) {
-                let radius = (body.radius * crate::camera::RENDER_SCALE) as f32 * body.visual_scale;
-                draw_highlight_ring_at(
-                    &mut gizmos,
-                    transform.translation.truncate(),
-                    radius,
-                    color,
-                );
-            }
-        }
-        SelectableBody::Asteroid(entity) => {
-            if let Ok((transform, visual)) = asteroids.get(entity) {
-                draw_highlight_ring_at(
-                    &mut gizmos,
-                    transform.translation.truncate(),
-                    visual.render_radius,
-                    color,
-                );
-            }
-        }
+    if let Some((center, radius)) = body_disc(hovered_body, &celestial_bodies, &asteroids) {
+        draw_ring(
+            &mut gizmos,
+            center,
+            ring_radius(radius, &camera_state),
+            Color::srgba(0.0, 1.0, 1.0, 0.8),
+            z_layers::UI_HANDLES,
+        );
     }
 }
 
@@ -296,105 +340,61 @@ fn draw_hover_highlight(
 fn draw_selection_highlight(
     mut gizmos: Gizmos,
     selected: Res<SelectedBody>,
-    celestial_bodies: Query<(&Transform, &CelestialBody)>,
-    asteroids: Query<(&Transform, &AsteroidVisual), With<Asteroid>>,
+    camera_state: Res<CameraState>,
+    celestial_bodies: CelestialQuery,
+    asteroids: AsteroidQuery,
 ) {
     let Some(selected_body) = selected.body else {
         return;
     };
 
-    // Gold/yellow for selection (more prominent than hover)
-    let color = Color::srgba(1.0, 0.85, 0.0, 1.0);
-
-    match selected_body {
-        SelectableBody::Celestial(entity) => {
-            if let Ok((transform, body)) = celestial_bodies.get(entity) {
-                let radius = (body.radius * crate::camera::RENDER_SCALE) as f32 * body.visual_scale;
-                draw_highlight_ring_at(
-                    &mut gizmos,
-                    transform.translation.truncate(),
-                    radius,
-                    color,
-                );
-            }
-        }
-        SelectableBody::Asteroid(entity) => {
-            if let Ok((transform, visual)) = asteroids.get(entity) {
-                draw_highlight_ring_at(
-                    &mut gizmos,
-                    transform.translation.truncate(),
-                    visual.render_radius,
-                    color,
-                );
-            }
-        }
+    if let Some((center, radius)) = body_disc(selected_body, &celestial_bodies, &asteroids) {
+        draw_ring(
+            &mut gizmos,
+            center,
+            ring_radius(radius, &camera_state),
+            Color::srgba(1.0, 0.85, 0.0, 1.0),
+            z_layers::UI_HANDLES,
+        );
     }
 }
 
-/// Draw a highlight ring at a position with a given radius.
-fn draw_highlight_ring_at(gizmos: &mut Gizmos, center_2d: Vec2, base_radius: f32, color: Color) {
-    let ring_radius = base_radius.max(1.0) * 1.5;
-
-    // Draw ring at UI layer (above celestial bodies and asteroids)
-    let center = Vec3::new(center_2d.x, center_2d.y, z_layers::UI_HANDLES);
-
-    // Draw circle using line segments
-    let segments = 32;
-    for i in 0..segments {
-        let t0 = (i as f32 / segments as f32) * std::f32::consts::TAU;
-        let t1 = ((i + 1) as f32 / segments as f32) * std::f32::consts::TAU;
-
-        let p0 = center + Vec3::new(ring_radius * t0.cos(), ring_radius * t0.sin(), 0.0);
-        let p1 = center + Vec3::new(ring_radius * t1.cos(), ring_radius * t1.sin(), 0.0);
-
-        gizmos.line(p0, p1, color);
-    }
+/// Draw a ring of `radius` render units around `center`.
+fn draw_ring(gizmos: &mut Gizmos, center: Vec2, radius: f32, color: Color, z: f32) {
+    gizmos
+        .circle(
+            Isometry3d::from_translation(Vec3::new(center.x, center.y, z)),
+            radius,
+            color,
+        )
+        .resolution(48);
 }
 
 /// Draw persistent visibility markers for ALL asteroids.
-/// These markers ensure asteroids remain visible at any zoom level,
-/// even when not selected or hovered. Uses each asteroid's unique indicator color.
+/// These markers keep asteroids visible at any zoom level, even when not
+/// selected or hovered. Uses each asteroid's unique indicator color.
 fn draw_persistent_asteroid_markers(
     mut gizmos: Gizmos,
-    asteroids: Query<(Entity, &Transform, &AsteroidVisual), With<Asteroid>>,
+    asteroids: AsteroidQuery,
+    camera_state: Res<CameraState>,
     selected: Res<SelectedBody>,
     hovered: Res<HoveredBody>,
 ) {
     use crate::asteroid::indicator_color_from_material;
 
     for (entity, transform, visual) in asteroids.iter() {
-        // Skip if this asteroid is selected or hovered (those have their own highlights)
-        let is_selected = matches!(selected.body, Some(SelectableBody::Asteroid(e)) if e == entity);
-        let is_hovered = matches!(hovered.body, Some(SelectableBody::Asteroid(e)) if e == entity);
-
-        if is_selected || is_hovered {
+        let body = Some(SelectableBody::Asteroid(entity));
+        if selected.body == body || hovered.body == body {
             continue;
         }
 
-        // Get the vibrant indicator color for this asteroid (with reduced alpha)
         let indicator = indicator_color_from_material(visual.color);
-        let marker_color = indicator.with_alpha(0.5);
-
-        let center_2d = transform.translation.truncate();
-
-        // Use actual scaled size from transform (matches what's rendered)
-        // Add 50% padding for visibility ring
-        let actual_radius = visual.render_radius * transform.scale.x;
-        let marker_radius = actual_radius.max(1.5) * 1.5;
-
-        // Draw the marker ring at UI layer
-        let center = Vec3::new(center_2d.x, center_2d.y, z_layers::UI_HANDLES - 0.1);
-
-        // Use same segment count as selection highlight for consistency
-        let segments = 32;
-        for i in 0..segments {
-            let t0 = (i as f32 / segments as f32) * std::f32::consts::TAU;
-            let t1 = ((i + 1) as f32 / segments as f32) * std::f32::consts::TAU;
-
-            let p0 = center + Vec3::new(marker_radius * t0.cos(), marker_radius * t0.sin(), 0.0);
-            let p1 = center + Vec3::new(marker_radius * t1.cos(), marker_radius * t1.sin(), 0.0);
-
-            gizmos.line(p0, p1, marker_color);
-        }
+        draw_ring(
+            &mut gizmos,
+            transform.translation.truncate(),
+            ring_radius(asteroid_drawn_radius(visual, transform), &camera_state),
+            indicator.with_alpha(0.6),
+            z_layers::UI_HANDLES - 0.1,
+        );
     }
 }

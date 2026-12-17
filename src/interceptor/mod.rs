@@ -55,8 +55,9 @@ pub struct Interceptor {
     pub launch_position: DVec2,
     /// Predicted arrival position (asteroid position at arrival time).
     pub arrival_position: DVec2,
-    /// Deflection direction (unit vector).
-    pub deflection_direction: DVec2,
+    /// Deflection direction (unit vector); `None`: retrograde, opposite to
+    /// the asteroid's velocity at arrival.
+    pub deflection_direction: Option<DVec2>,
     /// Current state.
     pub state: InterceptorState,
     /// Transfer orbit arc points for curved trajectory visualization.
@@ -64,6 +65,8 @@ pub struct Interceptor {
     pub transfer_arc: Vec<DVec2>,
     /// Departure velocity from Lambert solution (for display).
     pub departure_velocity: DVec2,
+    /// Spacecraft velocity at arrival (heliocentric): sets the impact speed.
+    pub arrival_velocity: DVec2,
 }
 
 /// Resource for tracking active interceptors.
@@ -80,7 +83,7 @@ pub struct LaunchInterceptorEvent {
     pub target: Entity,
     /// Payload type.
     pub payload: DeflectionPayload,
-    /// Deflection direction (optional, defaults to retrograde).
+    /// Deflection direction; `None`: retrograde at arrival.
     pub direction: Option<DVec2>,
     /// Flight time in seconds (optional, defaults to 90 days).
     pub flight_time: Option<f64>,
@@ -324,17 +327,6 @@ fn handle_launch_event(
             .unwrap_or(earth_pos);
         let earth_vel = (earth_pos_after - earth_pos_before) / (2.0 * dt);
 
-        // Determine deflection direction
-        let direction = event.direction.unwrap_or_else(|| {
-            // Default: retrograde (opposite to asteroid velocity)
-            let vel_dir = -asteroid_state.vel.normalize_or_zero();
-            if vel_dir == DVec2::ZERO {
-                asteroid_state.pos.normalize_or_zero()
-            } else {
-                vel_dir
-            }
-        });
-
         // Requested flight time (default 90 days, must be positive)
         let requested_flight_time = event
             .flight_time
@@ -414,8 +406,8 @@ fn handle_launch_event(
 
         // Try to solve Lambert's problem for transfer orbit
         // Uses auto-selection to try both prograde and retrograde, picking lower delta-v
-        let (transfer_arc, departure_velocity) =
-            match solve_lambert_auto(earth_pos, arrival_position, flight_time, GM_SUN) {
+        let (transfer_arc, departure_velocity, lambert_arrival_velocity) =
+            match solve_lambert_auto(earth_pos, arrival_position, flight_time, GM_SUN, earth_vel) {
                 Some(solution) => {
                     // Validate: propagated trajectory should reach target within 0.01 AU
                     let tolerance = 0.01 * AU_TO_METERS;
@@ -445,20 +437,20 @@ fn handle_launch_event(
                                 error / AU_TO_METERS
                             );
 
-                            (arc, solution.v1)
+                            (arc, solution.v1, Some(solution.v2))
                         }
                         None => {
                             warn!(
                                 "Lambert solution failed validation (arrival > 0.01 AU from target)"
                             );
-                            (Vec::new(), DVec2::ZERO)
+                            (Vec::new(), DVec2::ZERO, None)
                         }
                     }
                 }
                 None => {
                     // Fallback: no curved arc, just linear interpolation
                     warn!("Lambert solver did not converge, using linear trajectory");
-                    (Vec::new(), DVec2::ZERO)
+                    (Vec::new(), DVec2::ZERO, None)
                 }
             };
 
@@ -474,10 +466,13 @@ fn handle_launch_event(
             arrival_time,
             launch_position: earth_pos,
             arrival_position,
-            deflection_direction: direction.normalize_or_zero(),
+            deflection_direction: event.direction.map(|d| d.normalize_or_zero()),
             state: InterceptorState::InFlight,
             transfer_arc,
             departure_velocity,
+            // Without a transfer orbit, the average velocity of the straight path.
+            arrival_velocity: lambert_arrival_velocity
+                .unwrap_or((arrival_position - earth_pos) / flight_time),
         };
 
         commands.spawn(interceptor.clone());
@@ -527,6 +522,16 @@ fn update_interceptors(
                 continue;
             };
 
+            // Evaluated now, at arrival: the asteroid has moved on since launch.
+            let direction = interceptor.deflection_direction.unwrap_or_else(|| {
+                let retrograde = -asteroid_state.vel.normalize_or_zero();
+                if retrograde == DVec2::ZERO {
+                    asteroid_state.pos.normalize_or_zero()
+                } else {
+                    retrograde
+                }
+            });
+
             // Check if this is a splitting payload
             if let DeflectionPayload::NuclearSplit {
                 yield_kt,
@@ -542,7 +547,7 @@ fn update_interceptors(
                     original_name: asteroid_name.0.clone(),
                     yield_kt: *yield_kt,
                     split_ratio: *split_ratio,
-                    deflection_direction: interceptor.deflection_direction,
+                    deflection_direction: direction,
                 });
 
                 // Spawn nuclear split visual effect
@@ -558,13 +563,15 @@ fn update_interceptors(
                     yield_kt, asteroid_name.0
                 );
             } else {
-                // Standard deflection - apply delta-v
-                let relative_velocity = asteroid_state.vel.length();
+                // Standard deflection - apply delta-v. The impact speed is
+                // the spacecraft's relative to the asteroid, not heliocentric.
+                let relative_velocity =
+                    (asteroid_state.vel - interceptor.arrival_velocity).length();
 
                 let delta_v = interceptor.payload.calculate_delta_v(
                     asteroid_state.mass,
                     relative_velocity,
-                    interceptor.deflection_direction,
+                    direction,
                 );
 
                 asteroid_state.vel += delta_v;
@@ -593,8 +600,8 @@ fn update_interceptors(
                 info!(
                     "Interceptor impact! Applied Δv = {:.4} mm/s in direction ({:.2}, {:.2})",
                     delta_v.length() * 1000.0,
-                    interceptor.deflection_direction.x,
-                    interceptor.deflection_direction.y
+                    direction.x,
+                    direction.y
                 );
             }
 
@@ -933,10 +940,11 @@ mod tests {
             arrival_time: 86400.0,
             launch_position: DVec2::ZERO,
             arrival_position: DVec2::new(AU_TO_METERS, 0.0),
-            deflection_direction: DVec2::X,
+            deflection_direction: Some(DVec2::X),
             state: InterceptorState::InFlight,
             transfer_arc: Vec::new(),
             departure_velocity: DVec2::ZERO,
+            arrival_velocity: DVec2::ZERO,
         };
         assert_eq!(interceptor.state, InterceptorState::InFlight);
     }
@@ -1093,7 +1101,9 @@ mod tests {
         // ~91 days for a quarter-orbit Hohmann-like transfer
         let tof = 91.0 * 86400.0;
 
-        let solution = solve_lambert_auto(r1, r2, tof, GM_SUN).expect("Lambert should converge");
+        let v_earth = DVec2::new(0.0, (GM_SUN / AU_TO_METERS).sqrt());
+        let solution =
+            solve_lambert_auto(r1, r2, tof, GM_SUN, v_earth).expect("Lambert should converge");
         let result = validate_lambert_solution(r1, solution.v1, r2, tof, 0.01 * AU_TO_METERS);
 
         assert!(

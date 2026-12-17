@@ -30,7 +30,7 @@ pub struct CollisionEvent {
     pub body_hit: CelestialBodyId,
     /// Position of impact in meters from barycenter.
     pub impact_position: DVec2,
-    /// Velocity at impact in m/s.
+    /// Velocity at impact relative to the body hit, in m/s.
     pub impact_velocity: DVec2,
     /// Simulation time of impact (seconds since J2000).
     pub time: f64,

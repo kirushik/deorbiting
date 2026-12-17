@@ -19,13 +19,13 @@ pub static SCENARIOS: &[Scenario] = &[
 
 /// Scenario 1: Earth Collision Course (Default/Tutorial)
 ///
-/// An asteroid is positioned ahead of Earth in its orbit, moving retrograde.
-/// This creates a collision course with Earth in approximately 180 days.
+/// An asteroid is positioned ~180° ahead of Earth in its orbit, moving
+/// retrograde: they close head-on and collide in about 90 days.
 /// Allows realistic continuous deflection methods to work.
 pub static EARTH_COLLISION: Scenario = Scenario {
     id: "earth_collision",
     name: "Earth Collision Course",
-    description: "Asteroid on collision course with Earth (~180 days). Allows realistic continuous deflection.",
+    description: "Head-on collision course with Earth in ~90 days. Time enough for continuous deflection.",
     asteroid_pos: None,   // Computed dynamically: ~180° ahead of Earth
     asteroid_vel: None,   // Computed dynamically: retrograde at Earth's orbital velocity
     asteroid_mass: 1e10,  // ~170m diameter (challenging, may need heavy weapon)
@@ -39,15 +39,15 @@ pub static EARTH_COLLISION: Scenario = Scenario {
 
 /// Scenario 2: Apophis Flyby (Gravity Assist Demo)
 ///
-/// Simulates a close Earth approach similar to Apophis (2029 flyby).
-/// The asteroid passes close to Earth, demonstrating gravitational deflection.
-/// Shows how close encounters change orbital parameters.
+/// A close Earth approach similar to Apophis (2029 flyby): an Earth-crossing
+/// orbit passing Earth at 1.5 lunar distances in 30 days (see
+/// `apophis_flyby_state`). Shows how close encounters change orbits.
 pub static APOPHIS_FLYBY: Scenario = Scenario {
     id: "apophis_flyby",
     name: "Apophis Flyby",
-    description: "Close Earth approach. Watch gravity bend the trajectory.",
-    asteroid_pos: None, // Computed dynamically: ahead of Earth, outside orbit
-    asteroid_vel: None, // Computed dynamically: retrograde with inward component
+    description: "Passes Earth at 1.5 lunar distances in 30 days. Watch gravity bend its orbit.",
+    asteroid_pos: None, // Computed dynamically: back from the encounter
+    asteroid_vel: None, // Computed dynamically
     asteroid_mass: 5e9, // ~100m diameter (inspired by Apophis scale)
     asteroid_radius: 2.0,
     start_time: None,

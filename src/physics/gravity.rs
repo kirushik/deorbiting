@@ -17,6 +17,25 @@ use crate::ephemeris::{CelestialBodyId, GravitySources, GravitySourcesFull};
 /// prevents NaN/Inf while allowing realistic close approaches.
 const SINGULARITY_THRESHOLD_SQ: f64 = 1e6;
 
+/// Indirect acceleration of a body at `body_pos` (heliocentric) with `gm`.
+///
+/// Positions are heliocentric (the ephemeris tables are Sun-centred), and the
+/// Sun is itself pulled by every planet, so the heliocentric frame is not
+/// inertial. Each body's pull on the Sun, `GM · r_p / |r_p|³`, must be
+/// subtracted from the asteroid's acceleration; Jupiter's alone is as large as
+/// its direct pull on an asteroid at 1 AU. The planets in the tables already
+/// include this; without it asteroids drift ~0.1–3 M km over 1–5 years.
+#[inline]
+fn indirect_term(body_pos: DVec2, gm: f64) -> DVec2 {
+    let r_squared = body_pos.length_squared();
+    if r_squared > SINGULARITY_THRESHOLD_SQ {
+        // The Sun sits at the origin and has no indirect term.
+        body_pos * (gm / (r_squared * r_squared.sqrt()))
+    } else {
+        DVec2::ZERO
+    }
+}
+
 /// Compute gravitational acceleration at a given position and time.
 ///
 /// Uses all gravity sources from the ephemeris (Sun, planets, moons).
@@ -60,6 +79,7 @@ pub fn compute_acceleration_from_sources(pos: DVec2, sources: &GravitySources) -
             // delta/r gives the unit vector
             acc += delta * (gm / (r_squared * r));
         }
+        acc -= indirect_term(body_pos, gm);
     }
 
     acc
@@ -122,6 +142,7 @@ pub fn compute_gravity_full(pos: DVec2, sources: &GravitySourcesFull) -> Gravity
                 dominant = source.id;
             }
         }
+        acc -= indirect_term(source.pos, source.gm);
     }
 
     GravityResult {
@@ -151,6 +172,7 @@ pub fn compute_acceleration_from_full_sources(pos: DVec2, sources: &GravitySourc
             let r = r_squared.sqrt();
             acc += delta * (source.gm / (r_squared * r));
         }
+        acc -= indirect_term(source.pos, source.gm);
     }
 
     acc
@@ -221,6 +243,46 @@ pub fn find_closest_body(pos: DVec2, time: f64, ephemeris: &Ephemeris) -> Option
 mod tests {
     use super::*;
     use crate::types::{AU_TO_METERS, GM_SUN};
+
+    #[test]
+    fn test_sun_gm_matches_gm_sun() {
+        // The gravity model and everything using GM_SUN directly must agree:
+        // a 3e-4 mismatch drifts an asteroid ~600,000 km in a year.
+        let sources = Ephemeris::default().get_gravity_sources(0.0);
+        let (sun_pos, sun_gm) = sources[0];
+        assert_eq!(sun_pos, DVec2::ZERO);
+        assert!(
+            (sun_gm - GM_SUN).abs() / GM_SUN < 1e-12,
+            "{sun_gm} vs {GM_SUN}"
+        );
+    }
+
+    #[test]
+    fn test_indirect_term_far_from_sun() {
+        // Far from everything, an asteroid in the Sun-centred frame accelerates
+        // by the Sun's pull toward it plus minus the Sun's own acceleration
+        // toward the planets (the indirect term).
+        let ephemeris = Ephemeris::default();
+        let time = 0.0;
+        let pos = DVec2::new(5000.0 * AU_TO_METERS, 0.0);
+        let sources = ephemeris.get_gravity_sources(time);
+
+        let mut expected = -pos * (GM_SUN / pos.length().powi(3));
+        let mut sun_acc = DVec2::ZERO;
+        for &(body_pos, gm) in sources.iter().skip(1) {
+            sun_acc += body_pos * (gm / body_pos.length().powi(3));
+        }
+        expected -= sun_acc;
+
+        let acc = compute_acceleration(pos, time, &ephemeris);
+        // Planets' direct pulls at 5000 AU are ~1e-3 of the Sun's there.
+        assert!(
+            (acc - expected).length() < 0.01 * expected.length(),
+            "acc {acc:?} expected {expected:?}"
+        );
+        // And the indirect part dominates the Sun's direct pull out there.
+        assert!(sun_acc.length() > (GM_SUN / pos.length_squared()));
+    }
 
     #[test]
     fn test_acceleration_at_earth_distance() {

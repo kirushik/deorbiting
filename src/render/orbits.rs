@@ -173,7 +173,7 @@ pub fn draw_orbit_paths(
             let pt = Vec3::new(
                 (x * RENDER_SCALE) as f32,
                 (y * RENDER_SCALE) as f32,
-                z_layers::TRAJECTORY,
+                z_layers::ORBITS,
             );
 
             if first.is_none() {
@@ -336,7 +336,7 @@ pub fn draw_moon_orbit_paths(
             let x = (r_local * angle.cos() * RENDER_SCALE) as f32 * actual_scale;
             let y = (r_local * angle.sin() * RENDER_SCALE) as f32 * actual_scale;
 
-            let pt = Vec3::new(parent_pos.x + x, parent_pos.y + y, z_layers::TRAJECTORY);
+            let pt = Vec3::new(parent_pos.x + x, parent_pos.y + y, z_layers::ORBITS);
 
             if first.is_none() {
                 first = Some(pt);

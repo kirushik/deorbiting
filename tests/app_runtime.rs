@@ -201,8 +201,9 @@ fn prediction_follows_the_asteroid_after_an_impact() {
         s.mass = 1e10;
         s.clone()
     };
-    // dv = beta * m * |v| / M: a tenth of the asteroid's speed, ~3 km/s,
-    // sideways. Over a day gravity bends the path by far less.
+    // dv = beta * m * |v_rel| / M, with the spacecraft at rest: a tenth of
+    // the asteroid's speed, ~3 km/s, sideways. Over a day gravity bends the
+    // path by far less.
     let sideways = before.vel.perp().normalize();
     app.world_mut().spawn(Interceptor {
         id: 0,
@@ -212,10 +213,11 @@ fn prediction_follows_the_asteroid_after_an_impact() {
         arrival_time: now,
         launch_position: DVec2::ZERO,
         arrival_position: before.pos,
-        deflection_direction: sideways,
+        deflection_direction: Some(sideways),
         state: InterceptorState::InFlight,
         transfer_arc: Vec::new(),
         departure_velocity: DVec2::ZERO,
+        arrival_velocity: DVec2::ZERO,
     });
     run_frames(&mut app, 30);
 
@@ -286,7 +288,7 @@ fn forecast_stays_ahead_of_the_clock() {
         let mut time = app.world_mut().resource_mut::<SimulationTime>();
         time.paused = false;
         // ~1.6 simulated days per physics tick: far past the 200-step first
-        // forecast (~1.4 days), slow enough for an unoptimised build to keep up.
+        // forecast (~7 weeks), slow enough for an unoptimised build to keep up.
         time.scale = 100.0;
     }
     run_frames(&mut app, 120);
@@ -371,5 +373,156 @@ fn deflector_with_a_missing_target_is_cancelled_on_arrival() {
         app.world().get_entity(deflector).is_err(),
         "should be despawned, is {:?}",
         app.world().get::<ContinuousDeflector>(deflector).map(|d| &d.state)
+    );
+}
+
+/// Regression: an interceptor's impulse was applied in `Update` once the
+/// clock had passed its arrival time: at 100 days/s, up to a frame (~1.6
+/// days) of the asteroid's path was integrated without it. Physics now ends
+/// its tick exactly at the arrival and waits for the impulse.
+#[test]
+fn interceptor_impulse_lands_at_arrival_time() {
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    let target = asteroid_entity(&mut app);
+    let now = app.world().resource::<SimulationTime>().current;
+    let arrival = now + 3.3 * 86_400.0;
+    let before = asteroid_state(&mut app);
+    app.world_mut().spawn(Interceptor {
+        id: 0,
+        target,
+        payload: DeflectionPayload::Kinetic { mass_kg: 1e3, beta: 1.0 },
+        launch_time: now - 86_400.0,
+        arrival_time: arrival,
+        launch_position: DVec2::ZERO,
+        arrival_position: before.pos,
+        deflection_direction: None,
+        state: InterceptorState::InFlight,
+        transfer_arc: Vec::new(),
+        departure_velocity: DVec2::ZERO,
+        arrival_velocity: DVec2::ZERO,
+    });
+    {
+        let mut time = app.world_mut().resource_mut::<SimulationTime>();
+        time.paused = false;
+        time.scale = 100.0;
+    }
+
+    let mut clock = Vec::new();
+    for _ in 0..20 {
+        run_frames(&mut app, 1);
+        clock.push(app.world().resource::<SimulationTime>().current);
+        let world = app.world_mut();
+        if world.query::<&Interceptor>().iter(world).next().is_none() {
+            break;
+        }
+    }
+    let world = app.world_mut();
+    assert_eq!(
+        world.query::<&Interceptor>().iter(world).count(),
+        0,
+        "the interceptor should have arrived"
+    );
+    assert!(
+        clock.contains(&arrival),
+        "a frame should end exactly at arrival ({:.3} d after start); frames ended at {:?} d",
+        (arrival - now) / 86_400.0,
+        clock.iter().map(|t| (t - now) / 86_400.0).collect::<Vec<_>>()
+    );
+}
+
+/// Countermeasure hotkeys: with nothing selected, the only asteroid is the
+/// target, and I launches a kinetic impactor at it.
+#[test]
+fn deflection_hotkey_launches_at_the_only_asteroid() {
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    let target = asteroid_entity(&mut app);
+    // A real key event: `ButtonInput::just_pressed` set by hand is cleared
+    // at the start of the frame, before any system sees it.
+    app.world_mut().write_message(bevy::input::keyboard::KeyboardInput {
+        key_code: KeyCode::KeyI,
+        logical_key: bevy::input::keyboard::Key::Character("i".into()),
+        state: bevy::input::ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    });
+    run_frames(&mut app, 3);
+
+    let world = app.world_mut();
+    let launched: Vec<Entity> = world.query::<&Interceptor>().iter(world).map(|i| i.target).collect();
+    assert_eq!(launched, vec![target], "one interceptor, at the asteroid");
+}
+
+/// Regression: when one asteroid hit something, the clock went back to the
+/// impact, but the others had already been integrated to the end of the
+/// tick, and stayed that far ahead of the planets and the clock.
+#[test]
+fn other_asteroids_stop_at_the_first_impact() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = started_app();
+    cheap_predictions(&mut app);
+    let plunger = asteroid_entity(&mut app);
+    {
+        // Falls into the Sun in ~11 days (see the plunge test above).
+        let mut e = app.world_mut().entity_mut(plunger);
+        let mut s = e.get_mut::<BodyState>().unwrap();
+        s.pos = DVec2::new(0.3 * AU_TO_METERS, 0.0);
+        s.vel = DVec2::new(0.0, 1_000.0);
+    }
+    // A bystander on a circular orbit in the asteroid belt.
+    let r = 2.5 * AU_TO_METERS;
+    let v = (deorbiting::types::GM_SUN / r).sqrt();
+    let bystander = app
+        .world_mut()
+        .run_system_once(
+            move |mut commands: Commands,
+                  mut meshes: ResMut<Assets<Mesh>>,
+                  mut materials: ResMut<Assets<StandardMaterial>>| {
+                deorbiting::asteroid::spawn_asteroid(
+                    &mut commands,
+                    &mut meshes,
+                    &mut materials,
+                    "Bystander".into(),
+                    DVec2::new(r, 0.0),
+                    DVec2::new(0.0, v),
+                    1e10,
+                    Color::WHITE,
+                )
+            },
+        )
+        .unwrap();
+    let t0 = app.world().resource::<SimulationTime>().current;
+    {
+        let mut time = app.world_mut().resource_mut::<SimulationTime>();
+        time.paused = false;
+        // Several weeks per physics tick: the impact falls inside the first.
+        time.scale = 2_000.0;
+    }
+    for _ in 0..10 {
+        run_frames(&mut app, 1);
+        if app.world().get_entity(plunger).is_err() {
+            break;
+        }
+    }
+    assert!(app.world().get_entity(plunger).is_err(), "the plunger should hit the Sun");
+
+    let clock = app.world().resource::<SimulationTime>().current;
+    assert!(
+        clock - t0 < 30.0 * 86_400.0,
+        "the clock should stop at the impact, not {:.0} days later",
+        (clock - t0) / 86_400.0
+    );
+    // Where a circular orbit puts it by the clock; planets perturb it by
+    // well under 1e8 m over a few weeks, while a lag of even a day is 2e9 m.
+    let angle = v / r * (clock - t0);
+    let expected = DVec2::new(angle.cos(), angle.sin()) * r;
+    let pos = app.world().get::<BodyState>(bystander).unwrap().pos;
+    assert!(
+        (pos - expected).length() < 1e8,
+        "the bystander is {:.2e} m from where the clock puts it",
+        (pos - expected).length()
     );
 }
